@@ -9,7 +9,6 @@ const {
   getEditor,
 } = require('../utils/index');
 const {
-  executeCommand,
   file,
   Position,
   Range,
@@ -17,6 +16,8 @@ const {
   workspace,
 } = require('../utils/vs');
 const safeEval = require('safe-eval');
+const { assertOwnedPath, captureDocument, assertVersion, markDocument, guardCommand } = require('../mcp/workspaceGuard');
+const { formatDocument, getFormatEdits } = require('../utils/formatDocument');
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const formatRetryDelays = [100, 250, 500, 1000];
@@ -72,37 +73,8 @@ const insertLocaleModuleEntries = (
   );
 };
 
-const getFormatEdits = async (
-  uri,
-  {
-    execute = executeCommand,
-    openTextDocument = workspace.openTextDocument,
-    wait = delay,
-  } = {},
-) => {
-  let lastError;
-  for (let attempt = 0; attempt <= formatRetryDelays.length; attempt++) {
-    if (attempt > 0) await wait(formatRetryDelays[attempt - 1]);
-
-    try {
-      await openTextDocument(uri);
-      const edits = await execute(
-        'vscode.executeFormatDocumentProvider',
-        uri,
-        getFormatOptions(uri),
-      );
-      if (edits === undefined || edits === null) return [];
-      if (Array.isArray(edits)) return edits;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  if (lastError) throw lastError;
-  return [];
-};
-
 const syncDocumentWithFile = async (uri, document) => {
+  captureDocument(document);
   const diskContent = fs.readFileSync(uri.fsPath, 'utf8');
   if (document.getText() === diskContent) return;
 
@@ -116,6 +88,7 @@ const syncDocumentWithFile = async (uri, document) => {
   if (!applied) {
     throw new Error(`Failed to refresh generated document: ${uri.fsPath}`);
   }
+  markDocument(document, diskContent);
 };
 
 const saveDocument = async (
@@ -131,7 +104,8 @@ const saveDocument = async (
 
     try {
       const document = await openTextDocument(uri);
-      if (await document.save()) return true;
+      assertVersion(document);
+      if (await document.save()) { markDocument(document, undefined, true); return true; }
     } catch (error) {
       lastError = error;
     }
@@ -145,41 +119,32 @@ const saveDocument = async (
 
 const formatFiles = async (filePaths) => {
   const failedFiles = [];
+  let firstError;
   for (const filePath of filePaths) {
     try {
       const uri = file(filePath);
       const sourceDocument = await workspace.openTextDocument(uri);
       await syncDocumentWithFile(uri, sourceDocument);
-      const edits = await getFormatEdits(uri);
-      if (Array.isArray(edits) && edits.length) {
-        const edit = new WorkspaceEdit();
-        edit.set(uri, edits);
-        const applied = await workspace.applyEdit(edit);
-        if (!applied) {
-          throw new Error(`Failed to apply formatting edits: ${filePath}`);
-        }
-      }
-      const saved = await saveDocument(uri);
-      if (!saved) {
-        throw new Error(`Failed to save formatted file: ${filePath}`);
-      }
+      if (!(await formatDocument(sourceDocument, { save: () => saveDocument(uri) }))) throw new Error(`Failed to apply formatting edits: ${filePath}`);
     } catch (error) {
+      if (!firstError) firstError = error;
       failedFiles.push(filePath);
       console.error(`Failed to format generated file: ${filePath}`, error);
     }
   }
   if (failedFiles.length > 0) {
-    throw new Error(`Failed to format generated files: ${failedFiles.join(', ')}`);
+    throw Object.assign(new Error(`Failed to format generated files: ${failedFiles.join(', ')}. ${firstError.message}`), {
+      code: firstError.code || 'format-failed',
+      details: { failedFiles },
+    });
   }
 };
 
 module.exports = ({ context, uri, headless = false, dryRun = false }) => {
   let finishHeadless = null;
-  const headlessResult = headless
-    ? new Promise((resolve) => {
-        finishHeadless = resolve;
-      })
-    : null;
+  const headlessResult = new Promise((resolve) => {
+    finishHeadless = resolve;
+  });
   const finish = (payload) => {
     if (finishHeadless) finishHeadless(payload);
   };
@@ -254,12 +219,12 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
     return headlessResult;
   }
 
-    const filesToFormat = [];
-    fs.readFile(localesPath, 'utf8', async (err, data) => {
-      if (err) {
-        finishError('locale-source-read-failed', { localesPath });
-        return;
-      }
+  const filesToFormat = [];
+  (async () => {
+    assertOwnedPath(localesPath);
+    const sourceDocument = await workspace.openTextDocument(localesPath);
+    captureDocument(sourceDocument);
+    const data = sourceDocument.getText();
 
     let _data = {};
     try {
@@ -292,6 +257,12 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
     const outputBaseDir = path.isAbsolute(generateI18nFilesOutputDir)
       ? generateI18nFilesOutputDir
       : path.join(rootPath, generateI18nFilesOutputDir);
+    assertOwnedPath(outputBaseDir);
+    Object.keys(_data).forEach((key) => {
+      const parts = key.split('.');
+      const fileName = parts.pop();
+      assertOwnedPath(path.join(outputBaseDir, ...parts, `${fileName}.${targetExt}`));
+    });
 
     const modules = [];
     const writeFailures = [];
@@ -319,9 +290,11 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
         let targetDocument = null;
         try {
           targetDocument = await workspace.openTextDocument(targetFilePath);
+          captureDocument(targetDocument);
           oldContent = targetDocument.getText();
         } catch (e) {
           console.error(`Failed to read existing file: ${targetFilePath}`, e);
+          writeFailures.push(targetFilePath);
           continue;
         }
 
@@ -350,9 +323,16 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
                 existingObj = safeEval('(' + objStr + ')') || {};
               } catch (e) {
                 console.error(`Failed to parse existing file object: ${targetFilePath}`, e);
+                writeFailures.push(targetFilePath);
+                continue;
               }
             }
           }
+        }
+
+        if (startIndex === -1 || braceIndex === -1 || exportDefaultEndIndex === -1) {
+          writeFailures.push(targetFilePath);
+          continue;
         }
 
         // 合并现有对象与新数据，实现“存在则更新，不存在则新增”
@@ -408,6 +388,8 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
           if (!dryRun) {
             try {
               // 已存在的模块文件走编辑器 API 全量替换，避免绕过文档模型造成保存冲突
+              assertVersion(sourceDocument);
+              assertVersion(targetDocument);
               const edit = new WorkspaceEdit();
               const lastLine = targetDocument.lineAt(
                 Math.max(targetDocument.lineCount - 1, 0),
@@ -421,8 +403,11 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
               if (!applied) {
                 throw new Error('applyEdit returned false');
               }
+              markDocument(targetDocument, contentStr);
               if (targetDocument.isDirty) {
-                await targetDocument.save();
+                assertVersion(targetDocument);
+                if (!(await targetDocument.save())) throw new Error('save-failed');
+                markDocument(targetDocument, undefined, true);
               }
               filesToFormat.push(targetFilePath);
             } catch (e) {
@@ -447,7 +432,8 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
           mkdirp.sync(targetDir);
           const contentStr = `export default {\n${itemsToInsert.join('\n')}\n};\n`;
           try {
-            fs.writeFileSync(targetFilePath, contentStr, 'utf8');
+            assertVersion(sourceDocument);
+            fs.writeFileSync(targetFilePath, contentStr, { encoding: 'utf8', flag: 'wx' });
             filesToFormat.push(targetFilePath);
           } catch (e) {
             console.error(`Failed to write new file: ${targetFilePath}`, e);
@@ -459,7 +445,9 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
 
     if (dryRun) {
       finish({
-        ok: true,
+        ok: writeFailures.length === 0,
+        error: writeFailures.length ? 'write-failed' : undefined,
+        failedFiles: writeFailures,
         dryRun: true,
         localesPath,
         outputBaseDir,
@@ -494,14 +482,14 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
             needOpen: false
           });
         }
-        finishError('format-failed');
+        finishError(e.code || 'format-failed', { message: e.message, details: e.details });
         return;
       }
     }
 
     try {
       // 清空源 JSON 走编辑器 API，避免文件打开时外部直写导致保存冲突
-      const sourceDocument = await workspace.openTextDocument(localesPath);
+      assertVersion(sourceDocument);
       const clearEdit = new WorkspaceEdit();
       const sourceLastLine = sourceDocument.lineAt(
         Math.max(sourceDocument.lineCount - 1, 0),
@@ -515,8 +503,11 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
       if (!cleared) {
         throw new Error('applyEdit returned false');
       }
+      markDocument(sourceDocument, '{}\n');
       if (sourceDocument.isDirty) {
-        await sourceDocument.save();
+        assertVersion(sourceDocument);
+        if (!(await sourceDocument.save())) throw new Error('save-failed');
+        markDocument(sourceDocument, undefined, true);
       }
     } catch (e) {
       console.error(`Failed to clear locales file: ${localesPath}`, e);
@@ -547,11 +538,12 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
       totalEntries,
       cleared: true,
     });
-  });
+  })().catch((error) => finishError(error.code || 'operation-failed', { message: error.message, details: error.details }));
 
   return headlessResult;
 };
 
+module.exports = guardCommand(module.exports);
 module.exports._private = {
   formatLocaleModuleEntry,
   formatFiles,

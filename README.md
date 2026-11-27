@@ -412,7 +412,9 @@ export default {
 
 ## MCP 服务（AI 集成）
 
-扩展内置一个 MCP（Model Context Protocol）服务，让本机 AI 客户端（Qoder、Claude Code 等）直接调用 LocaleSail 的提取与替换能力。该功能默认关闭，按需开启。服务仅监听 `127.0.0.1`，不会对外网开放，并使用访问令牌鉴权。
+扩展提供一个独立进程运行的 MCP（Model Context Protocol）服务，让本机 AI 客户端（Qoder、Claude Code 等）直接调用 LocaleSail 的提取与替换能力。该功能默认关闭，只在受信任工作区按需开启。服务仅监听 `127.0.0.1`，不会对外网开放，并使用访问令牌鉴权。
+
+同一用户配置目录、同一运行环境内的多个 VS Code 窗口共用一个服务：第一个启用的窗口触发启动，各窗口分别注册自己的项目，请求按目标文件绝对路径路由到对应窗口。关闭最早启用的窗口不影响其他已连接项目。目标项目必须在启用 MCP 的窗口中打开；未连接时会明确报错，不会借用其他项目的配置处理。项目配置项支持按工作区文件夹设置。
 
 把配置接入 AI 客户端：
 
@@ -442,14 +444,21 @@ export default {
 | `write_locale` | 扫描源文件中文，生成 key 并合并写入语言包 JSON，返回实际写入的 key→文案映射（`dryRun` 可预览）；可用 `paths` 批量传文件，按顺序写入保证一致 |
 | `apply_i18n_keys` | 将指定文件中已存在于语言包的文案替换为 i18n 调用（翻译函数跟随文件内已有声明/调用）并保存；可用 `paths` 批量传文件，内部限流并发 |
 | `split_locale_modules` | 将语言包 JSON 拆分为 JS/TS 模块（`dryRun` 可预览；执行后清空源 JSON） |
+| `get_workspace_status` | 查看服务进程、已连接工作区和正在执行／结果待确认的写入任务 |
 
-除 `split_locale_modules` 外，其余工具均支持 `path`（单路径）与 `paths`（多路径数组，推荐一次传全量清单以减少多轮调用）两种入参；批量结果按文件返回（含每文件耗时 `ms`），返回值含 `timing`（本次调用耗时）。每次调用的工具名、文件数与耗时也会输出到 `LocaleSail MCP` 输出通道，便于排查性能。
+`extract_chinese`、`write_locale` 和 `apply_i18n_keys` 支持 `path`（单路径）与 `paths`（多路径数组，推荐一次传全量清单以减少多轮调用）两种入参；跨项目批量调用会分别路由，写入结果保持输入顺序。返回值含 `timing`（本次调用耗时），每次调用的工具名、文件数与耗时也会输出到目标窗口的 `LocaleSail MCP` 输出通道。
 
-服务默认关闭，在设置中将 `localeSail.mcp.enabled` 设为 `true` 开启，设为 `false` 会立即停止监听；`localeSail.mcp.port` 可修改端口（默认 `39167`）。
+在设置中将 `localeSail.mcp.enabled` 设为 `false` 会立即断开当前窗口；其他窗口继续使用服务。最后一个窗口断开且没有未完成写入后，服务空闲 60 秒自动退出，不安装系统服务或开机启动项。服务使用 VS Code 自带运行时，不要求另装 Node.js。`localeSail.mcp.port` 是机器级设置（默认 `39167`），同一运行环境共用；本地与 WSL／SSH／容器各自运行，远端服务的回环地址属于远端环境，不自动转发端口。
 
-该服务只监听本机回环地址 `127.0.0.1`，不对局域网开放，所有请求必须携带 Bearer Token。Token 由扩展自动生成并保存在 VS Code 全局状态中，可通过 `LocaleSail: Copy MCP Configuration` 获取，请勿外泄。
+所有请求必须携带 Bearer Token，并校验 HTTP Host／Origin。Token 保存在扩展全局存储目录的 `mcp-token` 文件中，多窗口共享；首次迁移会优先沿用原全局状态中的 Token。可通过 `LocaleSail: Copy MCP Configuration` 获取配置，请勿外泄。服务控制通道使用本机命名管道（Windows）或 Unix socket，单独的控制令牌保存在 `mcp-control-token`，不会复制给 MCP 客户端。服务启动诊断保存在同一目录的 `mcp-broker.log`。
 
-排查连接问题：执行 `LocaleSail: Show MCP Status` 查看服务运行状态、端点地址与令牌前缀（弹窗内可一键复制完整配置）。
+写入保护：同一项目的 MCP 写入与提取／替换／拆分命令共享写入锁；有未保存文档时拒绝开始，执行中检测文档版本和磁盘变化。同一项目同时注册在多个窗口时，写入返回 `workspace-ambiguous`，请只保留一个启用 MCP 的项目窗口。项目内不相关的未保存文档也会触发保护，运行前请先保存。
+
+写操作超时不会自动切换窗口重试，锁会保留到原任务实际结束。写入时断连会标记 `write-state-unknown`，未完成租约也会写入日志文件以防服务重启后重复执行；请先检查可能已部分更新的文件，再关闭原执行窗口使其扩展宿主退出，重新连接后重试。跨项目批量操作不是整体事务；后续项目失败时错误会携带已经完成的项目结果。不要无差别重试整批。
+
+排查连接问题：执行 `LocaleSail: Show MCP Status`，或调用 `get_workspace_status` 查看已连接项目与写入状态。端口被旧版本或其他程序占用时不会强杀进程；升级到独立服务版本后，请先重新加载所有原来启用 MCP 的 VS Code 窗口。若令牌不一致，请重新复制配置。
+
+架构、发布核对与测试说明见 [MCP 独立服务说明](./docs/MCP_SERVICE.md)。
 
 ## 更多说明
 

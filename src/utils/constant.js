@@ -76,7 +76,7 @@ const constants = {
     useHashKeyOnly: false,
     generateI18nFilesOutputDir: 'src/i18n/lang/zh-cn',
     generateI18nFilesExt: 'auto',
-    'mcp.enabled': true,
+    'mcp.enabled': false,
     'mcp.port': 39167,
   },
 

@@ -3,10 +3,13 @@ const webpack = require("webpack");
 const TerserPlugin = require("terser-webpack-plugin");
 const config = {
 	target: "node",
-	entry: "./src/extension.js",
+	entry: {
+		extension: "./src/extension.js",
+		"mcp-broker": "./src/mcp/brokerMain.js"
+	},
 	output: {
 		path: path.resolve(__dirname, "dist"),
-		filename: "extension.cjs.js",
+		filename: "[name].cjs.js",
 		libraryTarget: "commonjs2",
 		devtoolModuleFilenameTemplate: "../[resource-path]"
 	},

@@ -90,6 +90,7 @@ const {
 const { provideDefinition } =
 	require('../../src/lib/provideDefinition');
 const { createToolSet, TOOL_DEFINITIONS } = require('../../src/mcp/tools');
+const { withWorkspaceGuard } = require('../../src/mcp/workspaceGuard');
 const {
 	mapLimit,
 	resolveBatchTargets
@@ -190,6 +191,104 @@ suite('Extension Test Suite', () => {
 		assert.deepStrictEqual(Object.values(retrieveCN(editor)), [
 			'\u4fdd\u7559\u6211',
 		]);
+	});
+
+	['javascript', 'typescript', 'vue'].forEach((languageId) => {
+		test(`Extraction keeps code before trailing comments in ${languageId}`, () => {
+			const lines = [
+				"const a = '哈哈'; // 注释" + '\\',
+				"const b = '下一行'; // '不提取注释里的字符串'",
+				"// const ignored = '整行注释';",
+			];
+			const source = languageId === 'vue'
+				? ['<script setup>', ...lines, '</script>'].join('\n')
+				: lines.join('\n');
+			assert.deepStrictEqual(
+				Object.values(retrieveCN(createEditor(source, languageId))),
+				['哈哈', '下一行']
+			);
+		});
+	});
+
+	test('Extraction preserves comment markers inside script strings', () => {
+		const source = [
+			"const url = 'https://example.com/中文'; // '不提取'",
+			'const text = "中文 // 不是注释";',
+			'const template = `中文 /* 不是注释 */`;',
+		].join('\n');
+		assert.deepStrictEqual(
+			Object.values(retrieveCN(createEditor(source, 'javascript'))),
+			['https://example.com/中文', '中文 // 不是注释', '中文 /* 不是注释 */']
+		);
+	});
+
+	test('Extraction and replacement preserve trailing script comments', async function () {
+		this.timeout(15000);
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'localesail-comments-'));
+		try {
+			fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+			fs.mkdirSync(path.join(root, 'locales'));
+			fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'comments-test' }));
+			fs.writeFileSync(path.join(root, 'localesailrc.json'), JSON.stringify({
+				defaultLocalesPath: 'locales', langFile: 'zh-cn.json',
+				useCompactPathMode: true, useCompactModeBasePath: 'src', useHashKeyOnly: false,
+			}));
+			fs.writeFileSync(path.join(root, 'locales/zh-cn.json'), '{}');
+			const tools = createToolSet({});
+			const call = async (name, args) => JSON.parse(await withWorkspaceGuard([root], true, () => tools.callTool(name, args)));
+			for (const ext of ['js', 'ts']) {
+				const file = path.join(root, `src/page.${ext}`);
+				const comments = ["// '哈哈' 注释" + '\\', "// const ignored = '哈哈';"];
+				const lines = [`const a = '哈哈'; ${comments[0]}`, comments[1], "const b = '下一行';"];
+				fs.writeFileSync(file, lines.join('\n'));
+				const written = await call('write_locale', { path: file });
+				assert.strictEqual(written.ok, true, JSON.stringify(written));
+				assert.deepStrictEqual(Object.values(written.newEntries).sort(), ['哈哈', '下一行'].sort());
+				const replaced = await call('apply_i18n_keys', { path: file });
+				assert.strictEqual(replaced.ok, true, JSON.stringify(replaced));
+				assert.strictEqual(replaced.replaced, true);
+				const result = fs.readFileSync(file, 'utf8');
+				comments.forEach((comment) => assert.ok(result.includes(comment), result));
+				assert.ok(!result.includes("const a = '哈哈'"), result);
+				assert.ok(!result.includes("'下一行'"), result);
+			}
+		} finally {
+			await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('Script extraction ignores block comments and respects ignore directives', () => {
+		const source = [
+			'/*',
+			"const ignored = '注释内文案';",
+			"*/ const a = '保留'; /* '注释内字符串' */ const b = '继续';",
+			'// localesail-disable-next-line',
+			"const skipped = '跳过'; // 注释" + '\\',
+			"const c = '// localesail-disable-next-line 中文';",
+			"const d = '下一行';",
+		].join('\n');
+		assert.deepStrictEqual(
+			Object.values(retrieveCN(createEditor(source, 'javascript'))),
+			['保留', '继续', '// localesail-disable-next-line 中文', '下一行']
+		);
+	});
+
+	test('Script comment scanning handles regex slashes and escaped quotes', () => {
+		const { createScriptCommentScanner } = require('../../src/utils/scriptComments');
+		const lines = [
+			String.raw`const pattern = /['"/]/; const a = '哈哈'; // '忽略'`,
+			String.raw`const url = /https?:\/\//; const b = '中文'; // '忽略'`,
+			String.raw`const ratio = total / count; const c = '中文'; // '忽略'`,
+			String.raw`const quote = '中文\' // 字符串'; // '忽略'`,
+		];
+		const scan = createScriptCommentScanner();
+		lines.forEach((line) => {
+			const parts = scan(line);
+			assert.strictEqual(parts.map(({ text }) => text).join(''), line);
+			assert.deepStrictEqual(parts.filter(({ isComment }) => isComment), [
+				{ text: "// '忽略'", isComment: true },
+			]);
+		});
 	});
 
 	test('Generated hash key length is configurable', () => {

@@ -1,4 +1,5 @@
 const Puid = require('puid');
+const { createScriptCommentScanner } = require('./scriptComments');
 const { getRange, getVueScriptRangeAtLine, isLineInRange } = require('.');
 const {
   scriptRegexp,
@@ -125,21 +126,35 @@ module.exports = (currentEditor, options = {}) => {
   let inVueTemplateInterpolation = false;
   let vueTemplateDynamicAttributeQuote = null;
   let skipNextLine = false;
+  const scanScriptComments = createScriptCommentScanner();
   for (let i = 0; i < lineCount; i++) {
-    const lineText = lineAt(i).text;
+    const sourceLine = lineAt(i).text;
+    const inScript =
+      isJavascript || isTypescript ||
+      (isVue && !!getVueScriptRangeAtLine({ script, scripts }, i));
+    const scriptParts = inScript ? scanScriptComments(sourceLine) : null;
+    const lineText = scriptParts
+      ? scriptParts
+          .map(({ text, isComment }) => isComment ? ' '.repeat(text.length) : text)
+          .join('')
+      : sourceLine;
     let cnWordArr = [];
 
     if (skipNextLine) {
       skipNextLine = false;
       continue;
     }
-    if (lineText.match(disableNextLineCommentRegexp)) {
+    const disableNextLine = scriptParts
+      ? scriptParts.some(({ text, isComment }) =>
+          isComment && disableNextLineCommentRegexp.test(text))
+      : lineText.match(disableNextLineCommentRegexp);
+    if (disableNextLine) {
       skipNextLine = true;
       continue;
     }
 
-    //跳过单行注释
-    if (lineText.match(commentRegexp)) {
+    // 模板注释沿用现有过滤；脚本注释已单独屏蔽。
+    if (!inScript && lineText.match(commentRegexp)) {
       continue;
     }
     //js文件(诸如mixin.js等)

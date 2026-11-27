@@ -12,7 +12,7 @@
     "i18n",
     "developer-tool"
   ],
-  "version": "0.5.0",
+  "version": "0.6.0",
   "engines": {
     "vscode": "^1.67.0"
   },
@@ -83,22 +83,26 @@
         "localeSail.defaultLocalesPath": {
           "type": "string",
           "default": "src/locales",
-          "description": "指定 i18n 语言包 JSON 文件所在目录，默认 `src/locales`。"
+          "description": "指定 i18n 语言包 JSON 文件所在目录，默认 `src/locales`。",
+          "scope": "resource"
         },
         "localeSail.i18nValueHover": {
           "type": "boolean",
           "default": true,
-          "description": "鼠标悬停在 i18n key 上时，是否显示对应的翻译详情。"
+          "description": "鼠标悬停在 i18n key 上时，是否显示对应的翻译详情。",
+          "scope": "resource"
         },
         "localeSail.inlineTranslationPreview": {
           "type": "boolean",
           "default": true,
-          "description": "是否在当前打开的编辑器中自动覆盖显示 i18n key 对应的翻译文案。"
+          "description": "是否在当前打开的编辑器中自动覆盖显示 i18n key 对应的翻译文案。",
+          "scope": "resource"
         },
         "localeSail.previewLocale": {
           "type": "string",
           "default": "",
-          "description": "自动覆盖预览使用的语言名，例如 `zh-cn` 或 `en-us`；为空时根据 `langFile` 推导。"
+          "description": "自动覆盖预览使用的语言名，例如 `zh-cn` 或 `en-us`；为空时根据 `langFile` 推导。",
+          "scope": "resource"
         },
         "localeSail.scopedTranslateFunctionNames": {
           "type": "array",
@@ -108,7 +112,8 @@
           "items": {
             "type": "string"
           },
-          "description": "用于从 key 前缀创建局部翻译函数的函数名，例如 `const t = useLocale('views.home')`。"
+          "description": "用于从 key 前缀创建局部翻译函数的函数名，例如 `const t = useLocale('views.home')`。",
+          "scope": "resource"
         },
         "localeSail.splitLocalePathAliases": {
           "type": "object",
@@ -126,64 +131,76 @@
               }
             ]
           },
-          "description": "拆分语言文件路径别名，用于兼容历史 key 前缀和实际目录不一致的项目；支持 `order.components` 或 `order/components` 形式。"
+          "description": "拆分语言文件路径别名，用于兼容历史 key 前缀和实际目录不一致的项目；支持 `order.components` 或 `order/components` 形式。",
+          "scope": "resource"
         },
         "localeSail.langFile": {
           "type": "string",
           "default": "zh-cn.json",
-          "description": "默认语言包 JSON 文件名，默认 `zh-cn.json`。"
+          "description": "默认语言包 JSON 文件名，默认 `zh-cn.json`。",
+          "scope": "resource"
         },
         "localeSail.hashLength": {
           "type": "number",
           "default": 8,
           "minimum": 6,
           "maximum": 24,
-          "description": "生成 hash key 的长度，支持 6 到 24；推荐默认 8 位，大型项目可设置为 10 到 12 位。"
+          "description": "生成 hash key 的长度，支持 6 到 24；推荐默认 8 位，大型项目可设置为 10 到 12 位。",
+          "scope": "resource"
         },
         "localeSail.fileNameSubstitute": {
           "type": "string",
           "default": "components",
-          "description": "当 `notUseFileNameAsKey` 开启且没有其它前缀时使用的替代层级，默认 `components`。"
+          "description": "当 `notUseFileNameAsKey` 开启且没有其它前缀时使用的替代层级，默认 `components`。",
+          "scope": "resource"
         },
         "localeSail.modulePrefixForUpdateJson": {
           "type": "string",
           "default": "",
-          "description": "自动提取文案时，为生成的 JSON key 添加全局模块前缀。"
+          "description": "自动提取文案时，为生成的 JSON key 添加全局模块前缀。",
+          "scope": "resource"
         },
         "localeSail.notAlertBeforeUpdateI18n": {
           "type": "boolean",
           "default": false,
-          "description": "提取文案前是否跳过确认弹窗。"
+          "description": "提取文案前是否跳过确认弹窗。",
+          "scope": "resource"
         },
         "localeSail.notUseFileNameAsKey": {
           "type": "boolean",
           "default": false,
-          "description": "生成 JSON key 层级时，是否忽略当前文件名。"
+          "description": "生成 JSON key 层级时，是否忽略当前文件名。",
+          "scope": "resource"
         },
         "localeSail.parentDirLevel": {
           "type": "number",
           "default": 1,
-          "description": "生成 JSON key 层级时，向上读取并作为前缀的父目录层级数。"
+          "description": "生成 JSON key 层级时，向上读取并作为前缀的父目录层级数。",
+          "scope": "resource"
         },
         "localeSail.useCompactPathMode": {
           "type": "boolean",
           "default": true,
-          "description": "是否开启紧凑路径模式；开启后会按相对路径生成更完整的 key 层级，减少同名文件冲突。"
+          "description": "是否开启紧凑路径模式；开启后会按相对路径生成更完整的 key 层级，减少同名文件冲突。",
+          "scope": "resource"
         },
         "localeSail.useCompactModeBasePath": {
           "type": "string",
           "default": "src",
-          "description": "紧凑路径模式下用于计算相对路径的基准目录，仅在 `useCompactPathMode` 开启时生效。"
+          "description": "紧凑路径模式下用于计算相对路径的基准目录，仅在 `useCompactPathMode` 开启时生效。",
+          "scope": "resource"
         },
         "localeSail.useHashKeyOnly": {
           "type": "boolean",
           "default": false,
-          "description": "自动替换代码时是否只使用 hash key，忽略完整路径前缀。"
+          "description": "自动替换代码时是否只使用 hash key，忽略完整路径前缀。",
+          "scope": "resource"
         },
         "localeSail.generateI18nFilesOutputDir": {
           "type": "string",
           "default": "src/i18n/lang/zh-cn",
-          "description": "拆分 i18n 文件的输出目录，默认 `src/i18n/lang/zh-cn`。"
+          "description": "拆分 i18n 文件的输出目录，默认 `src/i18n/lang/zh-cn`。",
+          "scope": "resource"
         },
         "localeSail.generateI18nFilesExt": {
           "type": "string",
@@ -193,17 +210,21 @@
             "ts"
           ],
           "default": "auto",
-          "description": "生成拆分 i18n 文件时使用的文件后缀，默认 `auto`。"
+          "description": "生成拆分 i18n 文件时使用的文件后缀，默认 `auto`。",
+          "scope": "resource"
         },
         "localeSail.mcp.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "默认关闭。启用内置 MCP 服务后，本机 AI 客户端（如 Qoder、Claude Code）可调用 LocaleSail 的提取与替换能力。服务仅监听 127.0.0.1，并使用令牌鉴权；关闭后立即停止监听。"
+          "description": "默认关闭。在受信任工作区启用后，连接本机独立 MCP 服务并注册当前窗口项目；同一用户配置和运行环境共用一份服务，按目标文件路由。仅监听 127.0.0.1，使用令牌鉴权；最后一个窗口断开后空闲 60 秒自动退出。"
         },
         "localeSail.mcp.port": {
-          "type": "number",
+          "type": "integer",
           "default": 39167,
-          "description": "MCP 服务监听端口，仅绑定 127.0.0.1；修改后服务会自动重启。"
+          "description": "独立 MCP 服务监听端口，默认 39167；同一运行环境的窗口共用，修改后当前窗口重新连接。",
+          "scope": "machine",
+          "minimum": 1,
+          "maximum": 65535
         }
       }
     },
@@ -355,7 +376,8 @@
     "docs:build": "vuepress build docs --dest=/www/wwwroot/localesail-for-vue-i18n/dist",
     "vscode:prepublish": "webpack --mode production",
     "dev": "webpack --mode development",
-    "dev:w": "webpack --mode development --watch"
+    "dev:w": "webpack --mode development --watch",
+    "test:mcp": "node --test test/mcp/broker.test.js"
   },
   "devDependencies": {
     "@babel/core": "^7.10.2",
@@ -397,5 +419,17 @@
   "homepage": "https://github.com/EyaaCai/localesail-for-vue-i18n#readme",
   "volta": {
     "node": "20.19.0"
-  }
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "LocaleSail writes project files and starts an opt-in local MCP service only in trusted workspaces."
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "extensionKind": [
+    "workspace"
+  ]
 }

@@ -102,15 +102,19 @@ const handleMessage = async (message, handlers) => {
       const text = await handlers.callTool(name, params.arguments || {});
       return resultMessage(message.id, {
         content: [{ type: 'text', text }],
+        isError: (() => {
+          try {
+            const payload = JSON.parse(text);
+            return payload.ok === false || Boolean(payload.errors && payload.errors.length);
+          } catch (_) { return false; }
+        })(),
       });
     } catch (error) {
       return resultMessage(message.id, {
         content: [
           {
             type: 'text',
-            text: `Error: ${
-              error && error.message ? error.message : String(error)
-            }`,
+            text: JSON.stringify({ ok: false, error: error.code || 'operation-failed', message: error && error.message ? error.message : String(error), details: error.details }),
           },
         ],
         isError: true,
@@ -123,6 +127,19 @@ const handleMessage = async (message, handlers) => {
 const createMcpServer = (handlers) => {
   const server = http.createServer((req, res) => {
     const handle = async () => {
+      const hostname = String(req.headers.host || '').split(':')[0].toLowerCase();
+      if (hostname !== '127.0.0.1' && hostname !== 'localhost') {
+        sendJson(res, 403, errorMessage(null, -32003, 'Invalid Host'));
+        return;
+      }
+      if (req.headers.origin) {
+        let origin;
+        try { origin = new URL(req.headers.origin); } catch (_) { /* rejected below */ }
+        if (!origin || !['127.0.0.1', 'localhost'].includes(origin.hostname)) {
+          sendJson(res, 403, errorMessage(null, -32003, 'Invalid Origin'));
+          return;
+        }
+      }
       const url = String(req.url || '').split('?')[0];
       if (url !== MCP_PATH) {
         sendJson(res, 404, errorMessage(null, -32000, 'Not found'));
@@ -192,6 +209,8 @@ const createMcpServer = (handlers) => {
       }
     });
   });
+  server.headersTimeout = 10000;
+  server.requestTimeout = 15000;
   return server;
 };
 

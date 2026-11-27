@@ -49,7 +49,9 @@ const {
   getUseI18nTranslateCallers,
 } = require('../utils/inlineTranslationResolver');
 const flatten = require('flat');
-const fs = require('fs');
+const { createScriptCommentScanner } = require('../utils/scriptComments');
+const { assertOwnedPath, captureDocument, assertVersion, markDocument, guardCommand } = require('../mcp/workspaceGuard');
+const { formatDocument: formatProjectDocument } = require('../utils/formatDocument');
 
 const cnRegexp = /[\u4e00-\u9fa5]/;
 const vueTemplateInterpolationRegexp = /\{\{\s*([^]*?)\s*\}\}/g;
@@ -57,22 +59,14 @@ const saveRetryDelays = [100, 250, 500];
 
 const formatDocument = async (
   document,
-  { execute = executeCommand, workspaceApi = workspace } = {},
+  options,
 ) => {
   try {
-    const edits = await execute(
-      'vscode.executeFormatDocumentProvider',
-      document.uri,
-      getFormatOptions(document.uri),
-    );
-    if (!Array.isArray(edits) || edits.length === 0) return true;
-
-    const edit = new WorkspaceEdit();
-    edit.set(document.uri, edits);
-    return await workspaceApi.applyEdit(edit);
+    return await formatProjectDocument(document, options);
   } catch (error) {
     console.error('Failed to format replaced document:', error);
-    return false;
+    error.code = error.code || 'format-failed';
+    throw error;
   }
 };
 
@@ -85,7 +79,8 @@ const saveDocument = async (
     if (attempt > 0) await wait(saveRetryDelays[attempt - 1]);
 
     try {
-      if (await document.save()) return true;
+      assertVersion(document);
+      if (await document.save()) { markDocument(document, undefined, true); return true; }
     } catch (error) {
       lastError = error;
     }
@@ -295,11 +290,9 @@ const resoloveLine = ({
 
 const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
   let finishHeadless = null;
-  const headlessResult = headless
-    ? new Promise((resolve) => {
-        finishHeadless = resolve;
-      })
-    : null;
+  const headlessResult = new Promise((resolve) => {
+    finishHeadless = resolve;
+  });
   const failHeadless = (error) => {
     if (finishHeadless) finishHeadless({ ok: false, error });
   };
@@ -339,6 +332,7 @@ const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
   const range = getRange(currentEditor);
   const prefix = getPrefix(currentEditor);
   const documentText = currentEditor.document.getText();
+  captureDocument(currentEditor.document);
   const {
     useCompactPathMode,
     useHashKeyOnly,
@@ -369,222 +363,243 @@ const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
     return headlessResult;
   }
 
-  fs.readFile(localesPath, (err, data) => {
-    if (!err) {
-      const _data = JSON.parse(data.toString());
-      const localeObj = changeObjeValueKey(
-        _data[prefix] ||
-          (useCompactPathMode ? null : getValueFromDotString(_data, prefix)),
-        prefix,
-        useHashKeyOnly,
-      );
-      // flatten(JSON.parse(data.toString()))[prefix] || {}
-      if (!localeObj || Object.keys(localeObj).length === 0) {
-        if (!headless) {
-          msg.error(localesPath + ` not contains property '${prefix}'`);
-        }
-        failHeadless('locale-entries-not-found');
-        return;
+  assertOwnedPath(localesPath);
+  (async () => {
+    const localeDocument = await workspace.openTextDocument(localesPath);
+    captureDocument(localeDocument);
+    const _data = JSON.parse(localeDocument.getText());
+    const localeObj = changeObjeValueKey(
+      _data[prefix] ||
+        (useCompactPathMode ? null : getValueFromDotString(_data, prefix)),
+      prefix,
+      useHashKeyOnly,
+    );
+    // flatten(JSON.parse(data.toString()))[prefix] || {}
+    if (!localeObj || Object.keys(localeObj).length === 0) {
+      if (!headless) {
+        msg.error(localesPath + ` not contains property '${prefix}'`);
       }
-      const lines = [];
-      let inVueTemplateInterpolation = false;
-      let vueTemplateDynamicAttributeQuote = null;
-      let skipNextLine = false;
-      const isScriptSetup =
-        isVue &&
-        (range.scripts || []).some((scriptRange) => scriptRange.isSetup);
-      const hasTemplateBegin = typeof range.template.begin === 'number';
-      const hasTemplateEnd = typeof range.template.end === 'number';
-      const hasIncompleteTemplate = hasTemplateBegin !== hasTemplateEnd;
-      const hasIncompleteScript = (range.scripts || []).some(
-        (scriptRange) =>
-          typeof scriptRange.begin === 'number' &&
-          typeof scriptRange.end !== 'number',
-      );
-      if (hasIncompleteTemplate) {
-        if (!headless) {
-          msg.error('当前vue文件template标签不完整');
-        }
-        failHeadless('incomplete-template');
-        return;
-      }
-      if (hasIncompleteScript) {
-        if (!headless) {
-          msg.error('当前vue文件script标签不完整');
-        }
-        failHeadless('incomplete-script');
-        return;
-      }
-      for (let i = 0; i < lineCount; i++) {
-        //使用text替换,getWordRangeAtPosition无法替换全部
-        const line = currentEditor.document.lineAt(i);
-        let lineData = {
-          lineText: line.text || '',
-        };
-        const vueScriptRange = getVueScriptRangeAtLine(range, i);
-        const isTemplate = isVue && isLineInRange(i, range.template);
-        const isScript = isVue ? !!vueScriptRange : true;
-        const isSetup = isVue ? isVueSetupLine(range, i) : false;
-
-        if (skipNextLine) {
-          skipNextLine = false;
-          lines.push(lineData.lineText);
-          continue;
-        }
-        if (lineData.lineText.match(disableNextLineCommentRegexp)) {
-          skipNextLine = true;
-          lines.push(lineData.lineText);
-          continue;
-        }
-
-        //过滤单行注释，多行注释不考虑
-        if (!lineData.lineText.match(commentRegexp)) {
-          const vueTemplateInterpolationState = isTemplate
-            ? getVueTemplateInterpolationLineState(
-                lineData.lineText,
-                inVueTemplateInterpolation,
-              )
-            : {
-                inInterpolationLine: false,
-                nextInInterpolation: false,
-              };
-          const vueTemplateDynamicAttributeState = isTemplate
-            ? getVueTemplateDynamicAttributeLineState(
-                lineData.lineText,
-                vueTemplateDynamicAttributeQuote,
-              )
-            : {
-                inDynamicAttributeLine: false,
-                nextActiveQuote: null,
-                suppressTemplateText: false,
-              };
-          //匹配 template ><下的汉字
-          if (
-            lineData.lineText.match(angleBracketSpaceRegexp) &&
-            !vueTemplateInterpolationState.inInterpolationLine &&
-            !vueTemplateDynamicAttributeState.suppressTemplateText
-          ) {
-            lineData = resoloveLine({
-              lineText: lineData.lineText,
-              reg: angleBracketSpaceRegexp,
-              resoloveReg: spaceRegexp,
-              resoloveMainReg: quotationRegexp,
-              localeObj,
-              isScript,
-              isTemplate,
-              isSetup,
-              isScriptSetup,
-              isTS,
-              isMixinFile: isMixinFileContext,
-              existingTranslateFunc,
-              declaredTranslateFunc,
-            });
-          }
-
-          //匹配属性中的汉字
-          if (lineData.lineText.match(propertyRegexp)) {
-            lineData = resoloveLine({
-              lineText: lineData.lineText,
-              reg: propertyRegexp,
-              resoloveReg: spaceRegexp,
-              resoloveMainReg: quotationRegexp,
-              localeObj,
-              isScript,
-              isTemplate,
-              isSetup,
-              isScriptSetup,
-              isTS,
-              isMixinFile: isMixinFileContext,
-              existingTranslateFunc,
-              declaredTranslateFunc,
-            });
-          }
-
-          //匹配script中的汉字
-          if (lineData.lineText.match(scriptRegexp)) {
-            lineData = resoloveLine({
-              lineText: lineData.lineText,
-              reg: scriptRegexp,
-              resoloveReg: quotationRegexp,
-              resoloveMainReg: quotationRegexp,
-              localeObj,
-              isScript,
-              isTemplate,
-              isSetup,
-              isScriptSetup,
-              isTS,
-              isMixinFile: isMixinFileContext,
-              existingTranslateFunc,
-              declaredTranslateFunc,
-            });
-          }
-          inVueTemplateInterpolation =
-            vueTemplateInterpolationState.nextInInterpolation;
-          vueTemplateDynamicAttributeQuote =
-            vueTemplateDynamicAttributeState.nextActiveQuote;
-        }
-        lines.push(lineData.lineText);
-      }
-      const editText = lines.join('\n');
-      const document = currentEditor.document;
-      const originalLines = documentText.split(/\r?\n/);
-      let changedLines = 0;
-      lines.forEach((lineText, index) => {
-        if (lineText !== originalLines[index]) changedLines += 1;
-      });
-      const edit = new WorkspaceEdit();
-      const lastLine = document.lineAt(Math.max(document.lineCount - 1, 0));
-      edit.replace(
-        document.uri,
-        new Range(new Position(0, 0), lastLine.range.end),
-        editText,
-      );
-      workspace.applyEdit(edit).then(async (success) => {
-        if (success) {
-          await formatDocument(document);
-          const saved = await saveDocument(document);
-          if (!saved) {
-            if (!headless) {
-              msg.error(
-                `${operation.replaceWithI18nKeys.title} failed to save the document.`,
-              );
-            }
-            failHeadless('save-failed');
-            return;
-          }
-          if (finishHeadless) {
-            finishHeadless({
-              ok: true,
-              prefix,
-              localesPath,
-              replaced: changedLines > 0,
-              changedLines,
-              documentPath: document.uri.fsPath,
-            });
-          }
-          if (!headless) {
-            showMessage({
-              message: `${operation.replaceWithI18nKeys.title} success with \'${prefix}\' in ${localesPath}!`,
-              needOpen: false,
-              callback: {
-                func: () => executeCommand(operation.showI18n.cmd),
-                name: operation.showI18n.title,
-              },
-            });
-          }
-        } else {
-          failHeadless('apply-edit-failed');
-        }
-      });
-    } else {
-      failHeadless('locale-source-read-failed');
+      failHeadless('locale-entries-not-found');
+      return;
     }
+    const lines = [];
+    let inVueTemplateInterpolation = false;
+    let vueTemplateDynamicAttributeQuote = null;
+    let skipNextLine = false;
+    const scanScriptComments = createScriptCommentScanner();
+    const isScriptSetup =
+      isVue &&
+      (range.scripts || []).some((scriptRange) => scriptRange.isSetup);
+    const hasTemplateBegin = typeof range.template.begin === 'number';
+    const hasTemplateEnd = typeof range.template.end === 'number';
+    const hasIncompleteTemplate = hasTemplateBegin !== hasTemplateEnd;
+    const hasIncompleteScript = (range.scripts || []).some(
+      (scriptRange) =>
+        typeof scriptRange.begin === 'number' &&
+        typeof scriptRange.end !== 'number',
+    );
+    if (hasIncompleteTemplate) {
+      if (!headless) {
+        msg.error('当前vue文件template标签不完整');
+      }
+      failHeadless('incomplete-template');
+      return;
+    }
+    if (hasIncompleteScript) {
+      if (!headless) {
+        msg.error('当前vue文件script标签不完整');
+      }
+      failHeadless('incomplete-script');
+      return;
+    }
+    for (let i = 0; i < lineCount; i++) {
+      //使用text替换,getWordRangeAtPosition无法替换全部
+      const line = currentEditor.document.lineAt(i);
+      let lineData = {
+        lineText: line.text || '',
+      };
+      const vueScriptRange = getVueScriptRangeAtLine(range, i);
+      const isTemplate = isVue && isLineInRange(i, range.template);
+      const isScript = isVue ? !!vueScriptRange : true;
+      const isSetup = isVue ? isVueSetupLine(range, i) : false;
+      const scriptParts = isScript ? scanScriptComments(lineData.lineText) : null;
+
+      if (skipNextLine) {
+        skipNextLine = false;
+        lines.push(lineData.lineText);
+        continue;
+      }
+      const disableNextLine = scriptParts
+        ? scriptParts.some(({ text, isComment }) =>
+            isComment && disableNextLineCommentRegexp.test(text))
+        : lineData.lineText.match(disableNextLineCommentRegexp);
+      if (disableNextLine) {
+        skipNextLine = true;
+        lines.push(lineData.lineText);
+        continue;
+      }
+
+      if (scriptParts) {
+        lines.push(scriptParts.map(({ text, isComment }) => {
+          if (isComment) return text;
+          return resoloveLine({
+            lineText: text,
+            reg: scriptRegexp,
+            resoloveReg: quotationRegexp,
+            resoloveMainReg: quotationRegexp,
+            localeObj,
+            isScript,
+            isTemplate,
+            isSetup,
+            isScriptSetup,
+            isTS,
+            isMixinFile: isMixinFileContext,
+            existingTranslateFunc,
+            declaredTranslateFunc,
+          }).lineText;
+        }).join(''));
+        continue;
+      }
+
+      //过滤单行注释，多行注释不考虑
+      if (!lineData.lineText.match(commentRegexp)) {
+        const vueTemplateInterpolationState = isTemplate
+          ? getVueTemplateInterpolationLineState(
+              lineData.lineText,
+              inVueTemplateInterpolation,
+            )
+          : {
+              inInterpolationLine: false,
+              nextInInterpolation: false,
+            };
+        const vueTemplateDynamicAttributeState = isTemplate
+          ? getVueTemplateDynamicAttributeLineState(
+              lineData.lineText,
+              vueTemplateDynamicAttributeQuote,
+            )
+          : {
+              inDynamicAttributeLine: false,
+              nextActiveQuote: null,
+              suppressTemplateText: false,
+            };
+        //匹配 template ><下的汉字
+        if (
+          lineData.lineText.match(angleBracketSpaceRegexp) &&
+          !vueTemplateInterpolationState.inInterpolationLine &&
+          !vueTemplateDynamicAttributeState.suppressTemplateText
+        ) {
+          lineData = resoloveLine({
+            lineText: lineData.lineText,
+            reg: angleBracketSpaceRegexp,
+            resoloveReg: spaceRegexp,
+            resoloveMainReg: quotationRegexp,
+            localeObj,
+            isScript,
+            isTemplate,
+            isSetup,
+            isScriptSetup,
+            isTS,
+            isMixinFile: isMixinFileContext,
+            existingTranslateFunc,
+            declaredTranslateFunc,
+          });
+        }
+
+        //匹配属性中的汉字
+        if (lineData.lineText.match(propertyRegexp)) {
+          lineData = resoloveLine({
+            lineText: lineData.lineText,
+            reg: propertyRegexp,
+            resoloveReg: spaceRegexp,
+            resoloveMainReg: quotationRegexp,
+            localeObj,
+            isScript,
+            isTemplate,
+            isSetup,
+            isScriptSetup,
+            isTS,
+            isMixinFile: isMixinFileContext,
+            existingTranslateFunc,
+            declaredTranslateFunc,
+          });
+        }
+
+        //匹配script中的汉字
+        if (lineData.lineText.match(scriptRegexp)) {
+          lineData = resoloveLine({
+            lineText: lineData.lineText,
+            reg: scriptRegexp,
+            resoloveReg: quotationRegexp,
+            resoloveMainReg: quotationRegexp,
+            localeObj,
+            isScript,
+            isTemplate,
+            isSetup,
+            isScriptSetup,
+            isTS,
+            isMixinFile: isMixinFileContext,
+            existingTranslateFunc,
+            declaredTranslateFunc,
+          });
+        }
+        inVueTemplateInterpolation =
+          vueTemplateInterpolationState.nextInInterpolation;
+        vueTemplateDynamicAttributeQuote =
+          vueTemplateDynamicAttributeState.nextActiveQuote;
+      }
+      lines.push(lineData.lineText);
+    }
+    const editText = lines.join('\n');
+    const document = currentEditor.document;
+    const originalLines = documentText.split(/\r?\n/);
+    let changedLines = 0;
+    lines.forEach((lineText, index) => {
+      if (lineText !== originalLines[index]) changedLines += 1;
+    });
+    const edit = new WorkspaceEdit();
+    const lastLine = document.lineAt(Math.max(document.lineCount - 1, 0));
+    assertVersion(document);
+    assertVersion(localeDocument);
+    edit.replace(
+      document.uri,
+      new Range(new Position(0, 0), lastLine.range.end),
+      editText,
+    );
+    const success = await workspace.applyEdit(edit);
+    if (success) {
+      markDocument(document, editText);
+      if (!(await formatDocument(document, { save: () => saveDocument(document) }))) { failHeadless('format-failed'); return; }
+      if (finishHeadless) {
+        finishHeadless({
+          ok: true,
+          prefix,
+          localesPath,
+          replaced: changedLines > 0,
+          changedLines,
+          documentPath: document.uri.fsPath,
+        });
+      }
+      if (!headless) {
+        showMessage({
+          message: `${operation.replaceWithI18nKeys.title} success with \'${prefix}\' in ${localesPath}!`,
+          needOpen: false,
+          callback: {
+            func: () => executeCommand(operation.showI18n.cmd),
+            name: operation.showI18n.title,
+          },
+        });
+      }
+    } else {
+      failHeadless('apply-edit-failed');
+    }
+  })().catch((error) => {
+    if (finishHeadless) finishHeadless({ ok: false, error: error.code || 'operation-failed', message: error.message, details: error.details });
   });
 
   return headlessResult;
 };
 
-module.exports = replaceWithI18nKeys;
+module.exports = guardCommand(replaceWithI18nKeys);
 module.exports._private = {
   formatDocument,
   getFormatOptions,

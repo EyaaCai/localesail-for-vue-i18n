@@ -32,11 +32,11 @@ const {
 const isObject = (obj) =>
   Object.prototype.toString.call(obj) === '[object Object]';
 
-const getCustomSettingKey = (customSetting, key) => {
+const getCustomSettingKey = (customSetting, key, resource) => {
   if (customSetting && customSetting.hasOwnProperty(key)) {
     return customSetting[key];
   }
-  const settings = workspace.getConfiguration('localeSail');
+  const settings = workspace.getConfiguration('localeSail', resource);
   return settings.get(key);
 };
 
@@ -86,20 +86,20 @@ const showMessage = ({
 };
 
 //获取配置项
-const resolveSettingKeys = (customSetting, key) => {
+const resolveSettingKeys = (customSetting, key, resource) => {
   if (typeof key === 'string') {
-    return getCustomSettingKey(customSetting, key);
+    return getCustomSettingKey(customSetting, key, resource);
   }
   if (Array.isArray(key)) {
     return key.reduce((p, c) => {
-      p[c] = getCustomSettingKey(customSetting, c);
+      p[c] = getCustomSettingKey(customSetting, c, resource);
       return p;
     }, {});
   }
   if (isObject(key)) {
     for (const i in key) {
       if (key.hasOwnProperty(i)) {
-        key[i] = getCustomSettingKey(customSetting, key[i]);
+        key[i] = getCustomSettingKey(customSetting, key[i], resource);
       }
     }
     return key;
@@ -107,7 +107,7 @@ const resolveSettingKeys = (customSetting, key) => {
   return {};
 };
 
-const getCustomSetting = (fsPath, key, forceIgnoreCustomSetting = false) => {
+const getCustomSetting = (fsPath, key, forceIgnoreCustomSetting = false, resource = file(fsPath)) => {
   const dirName = path.dirname(fsPath);
   if (fs.existsSync(path.join(dirName, pkgFileName))) {
     const customPath = getCustomConfigPath(dirName);
@@ -129,14 +129,14 @@ const getCustomSetting = (fsPath, key, forceIgnoreCustomSetting = false) => {
         message: `'${customPath}' is not a right json, custom setting will not work`,
       });
     }
-    return resolveSettingKeys(customSetting, key);
+    return resolveSettingKeys(customSetting, key, resource);
   }
   const parentDir = path.dirname(dirName);
   if (parentDir === dirName) {
     // 向上到盘根仍未找到 package.json：按空项目配置处理（回落 VS Code 配置）
-    return resolveSettingKeys({}, key);
+    return resolveSettingKeys({}, key, resource);
   }
-  return getCustomSetting(dirName, key, forceIgnoreCustomSetting);
+  return getCustomSetting(dirName, key, forceIgnoreCustomSetting, resource);
 };
 
 const findPackageRoot = (fsPath) => {
@@ -548,7 +548,7 @@ const detectIndentationFromContent = (content = '') => {
   return null;
 };
 
-const findNeighborIndentation = (startDir, excludedFilePath, extension) => {
+const findNeighborIndentation = (startDir, excludedFilePath, extension, boundary) => {
   let dir = startDir;
   for (let level = 0; level < INDENTATION_SAMPLE_MAX_LEVELS; level++) {
     let entries;
@@ -576,7 +576,7 @@ const findNeighborIndentation = (startDir, excludedFilePath, extension) => {
       }
     }
     const parent = path.dirname(dir);
-    if (parent === dir) break;
+    if (parent === dir || dir === boundary || fs.existsSync(path.join(dir, 'package.json'))) break;
     dir = parent;
   }
   return null;
@@ -584,42 +584,48 @@ const findNeighborIndentation = (startDir, excludedFilePath, extension) => {
 
 const pickConfiguredValue = (inspectOptions = {}) =>
   [
+    inspectOptions.workspaceFolderLanguageValue,
+    inspectOptions.workspaceLanguageValue,
+    inspectOptions.globalLanguageValue,
     inspectOptions.workspaceFolderValue,
     inspectOptions.workspaceValue,
     inspectOptions.globalValue,
   ].find((value) => value !== undefined);
 
-// 宿主项目通常通过已有文件、prettier/editorconfig 表达缩进风格，editor.tabSize 的默认值并不可靠
-const getFormatOptions = (uri) => {
+// 显式的资源/语言配置优先；相邻文件仅用于未配置项的兜底。
+const getFormatOptions = (resource) => {
+  const uri = resource && (resource.uri || resource);
+  const document = resource && resource.uri ? resource :
+    (workspace.textDocuments || []).find((item) => uri && item.uri.toString() === uri.toString());
   const filePath = uri && uri.fsPath;
   const extension = filePath ? path.extname(filePath).slice(1) : '';
-  if (filePath && extension) {
-    const detected = findNeighborIndentation(
-      path.dirname(filePath),
-      filePath,
-      extension,
-    );
-    if (detected) return detected;
+  const languageId = document && document.languageId || { js: 'javascript', ts: 'typescript', json: 'json', vue: 'vue' }[extension];
+  const editorConfig = workspace.getConfiguration('editor', languageId ? { uri, languageId } : uri);
+  const configuredTabSize = pickConfiguredValue(editorConfig.inspect('tabSize') || {}) !== undefined
+    ? editorConfig.get('tabSize') : undefined;
+  const configuredInsertSpaces = pickConfiguredValue(editorConfig.inspect('insertSpaces') || {}) !== undefined
+    ? editorConfig.get('insertSpaces') : undefined;
+  let detected;
+  if (filePath && extension && (configuredTabSize === undefined || configuredInsertSpaces === undefined)) {
+    const editor = (window.visibleTextEditors || []).find((item) => uri && item.document.uri.toString() === uri.toString());
+    detected = editor && typeof editor.options.tabSize === 'number' && typeof editor.options.insertSpaces === 'boolean'
+      ? { tabSize: editor.options.tabSize, insertSpaces: editor.options.insertSpaces } : null;
+    if (!detected) detected = document && typeof document.getText === 'function'
+      ? detectIndentationFromContent(document.getText().slice(0, INDENTATION_SAMPLE_MAX_LENGTH)) : null;
+    const folder = workspace.getWorkspaceFolder(uri);
+    if (!detected) detected = findNeighborIndentation(path.dirname(filePath), filePath, extension, folder && folder.uri.fsPath);
   }
-
-  const editorConfig = workspace.getConfiguration('editor', uri);
-  const configuredTabSize = pickConfiguredValue(
-    editorConfig.inspect('tabSize') || {},
-  );
-  const configuredInsertSpaces = pickConfiguredValue(
-    editorConfig.inspect('insertSpaces') || {},
-  );
   const tabSize =
     typeof configuredTabSize === 'number'
       ? configuredTabSize
-      : editorConfig.get('tabSize', 2);
+      : detected ? detected.tabSize : editorConfig.get('tabSize', 2);
 
   return {
     tabSize: typeof tabSize === 'number' ? tabSize : 2,
     insertSpaces:
       typeof configuredInsertSpaces === 'boolean'
         ? configuredInsertSpaces
-        : editorConfig.get('insertSpaces', true) !== false,
+        : detected ? detected.insertSpaces : editorConfig.get('insertSpaces', true) !== false,
   };
 };
 

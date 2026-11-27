@@ -6,7 +6,8 @@ const {
 	getValueFromDotString,
 	getEditor,
 	showMessage,
-	getCustomSetting
+	getCustomSetting,
+	getFormatOptions
 } = require("../utils");
 const {  operation } = require("../utils/constant");
 const unflatten = require("unflatten");
@@ -20,8 +21,11 @@ const {
 	Range,
 	WorkspaceEdit,
 	workspace,
+	file,
 } = require("../utils/vs");
 const { unescapeStringLiteral } = require("../utils/interpolation");
+const { assertOwnedPath, captureDocument, assertVersion, markDocument, guardCommand } = require('../mcp/workspaceGuard');
+const { formatDocument } = require('../utils/formatDocument');
 
 const mergeExtractedEntries = (existing, entries) => {
 	Object.keys(entries).forEach(v => {
@@ -61,11 +65,14 @@ const writeJson = async (
 		return;
 	}
 	const prefix = getPrefix(currentEditor);
+	assertOwnedPath(localesPath);
+	captureDocument(currentEditor.document);
 
 	let _data = {};
 	if (fs.existsSync(localesPath)) {
 		const localesDocument = await workspace.openTextDocument(localesPath);
 		const text = localesDocument.getText();
+		captureDocument(localesDocument);
 		if (text) {
 			try {
 				_data = JSON.parse(text);
@@ -93,6 +100,7 @@ const writeJson = async (
 				needOpen: false
 			});
 		}
+		finish({ ok: false, error: "no-chinese-found", localesPath });
 		return;
 	}
 
@@ -117,11 +125,16 @@ const writeJson = async (
 	}
 
 	console.log('Final Data Keys Before Stringify:', Object.keys(_data));
-	const str = JSON.stringify(_data, null, 4);
+	const localeUri = file(localesPath);
+	const { tabSize, insertSpaces } = getFormatOptions(localeUri);
+	const str = JSON.stringify(_data, null, insertSpaces ? tabSize : '\t');
 
 	if (fs.existsSync(localesPath)) {
 		// 已存在的语言包走编辑器 API 全量替换，避免绕过文档模型造成保存冲突
 		const localesDocument = await workspace.openTextDocument(localesPath);
+		captureDocument(localesDocument);
+		assertVersion(currentEditor.document);
+		assertVersion(localesDocument);
 		const edit = new WorkspaceEdit();
 		const lastLine = localesDocument.lineAt(
 			Math.max(localesDocument.lineCount - 1, 0)
@@ -136,18 +149,20 @@ const writeJson = async (
 			finish({ ok: false, error: "apply-edit-failed", localesPath });
 			return;
 		}
-		const saved = await localesDocument.save();
-		if (!saved) {
-			finish({ ok: false, error: "save-failed", localesPath });
-			return;
-		}
+		markDocument(localesDocument, str);
 	} else {
 		try {
-			fs.writeFileSync(localesPath, str, "utf8");
+			assertVersion(currentEditor.document);
+			fs.writeFileSync(localesPath, str, { encoding: "utf8", flag: "wx" });
 		} catch (e) {
 			finish({ ok: false, error: "write-failed", localesPath });
 			return;
 		}
+	}
+	const localesDocument = await workspace.openTextDocument(localesPath);
+	if (!(await formatDocument(localesDocument, { save: () => localesDocument.save() }))) {
+		finish({ ok: false, error: 'format-failed', localesPath });
+		return;
 	}
 
 	finish({
@@ -174,7 +189,7 @@ const tipBeforeWriteJson = (currentEditor, localesPath, options = {}) => {
 	);
 	const writeOptions = Object.assign({}, options, { hashLength });
 	if (notAlertBeforeUpdateI18n || options.headless) {
-		writeJson(currentEditor, localesPath, writeOptions);
+		writeJson(currentEditor, localesPath, writeOptions).catch(error => options.finish({ ok: false, error: error.code || 'write-failed', message: error.message, details: error.details }));
 	} else {
 		msg
 			.info(
@@ -192,7 +207,9 @@ const tipBeforeWriteJson = (currentEditor, localesPath, options = {}) => {
 					});
 				}
 				if (result === "OK") {
-					writeJson(currentEditor, localesPath, writeOptions);
+					writeJson(currentEditor, localesPath, writeOptions).catch(error => options.finish({ ok: false, error: error.code || 'write-failed', message: error.message, details: error.details }));
+				} else {
+					options.finish({ ok: false, error: 'cancelled' });
 				}
 			});
 	}
@@ -200,11 +217,9 @@ const tipBeforeWriteJson = (currentEditor, localesPath, options = {}) => {
 
 module.exports = ({ editor, context, headless = false, dryRun = false }) => {
 	let finishHeadless = null;
-	const headlessResult = headless
-		? new Promise((resolve) => {
-			finishHeadless = resolve;
-		})
-		: null;
+	const headlessResult = new Promise((resolve) => {
+		finishHeadless = resolve;
+	});
 	const finish = (payload) => {
 		if (finishHeadless) finishHeadless(payload);
 	};
@@ -225,8 +240,16 @@ module.exports = ({ editor, context, headless = false, dryRun = false }) => {
 		showInfo: false
 	});
 	const writeOptions = { headless, dryRun, finish };
+	if (!localesPath) { finish({ ok: false, error: 'no-project-root' }); return headlessResult; }
+	assertOwnedPath(localesPath);
+	captureDocument(currentEditor.document);
+	if (dryRun) {
+		tipBeforeWriteJson(currentEditor, localesPath, writeOptions);
+		return headlessResult;
+	}
 	if (!exist) {
-		mkdir(path.dirname(localesPath), () => {
+		mkdir(path.dirname(localesPath), (error) => {
+			if (error) { finish({ ok: false, error: 'mkdir-failed', message: error.message }); return; }
 			tipBeforeWriteJson(currentEditor, localesPath, writeOptions);
 		});
 	} else {
@@ -235,4 +258,5 @@ module.exports = ({ editor, context, headless = false, dryRun = false }) => {
 	return headlessResult;
 };
 
+module.exports = guardCommand(module.exports);
 module.exports._private = { mergeExtractedEntries };
