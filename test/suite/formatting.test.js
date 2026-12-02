@@ -9,6 +9,9 @@ const {
 } = require('../../src/utils/formatDocument');
 const { createToolSet } = require('../../src/mcp/tools');
 const { withWorkspaceGuard } = require('../../src/mcp/workspaceGuard');
+const {
+  _private: { prettierEdits },
+} = require('../../src/utils/backgroundFormatting');
 
 suite('Project formatting', () => {
   let roots;
@@ -49,6 +52,7 @@ suite('Project formatting', () => {
           langFile: 'zh-cn.json',
           generateI18nFilesOutputDir: 'lang',
           generateI18nFilesExt: 'ts',
+          notAlertBeforeUpdateI18n: true,
         }),
       );
       fs.writeFileSync(
@@ -180,18 +184,17 @@ suite('Project formatting', () => {
         false,
       );
     }
-    // 就绪探测可能调用先注册的 provider，但其编辑绝不能应用到文档。
-    assert.ok(wrongFormatterCalls > 0);
+    // 后台 JSON 适配器不调用竞争 provider，也不需要显示编辑器。
+    assert.strictEqual(wrongFormatterCalls, 0);
   });
 
-  test('MCP source replacement and split use the selected formatter and restore the active document', async function () {
+  test('MCP extraction, replacement and split never open tabs or change the active editor', async function () {
     this.timeout(30000);
     const root = roots[0];
-    const extensionId = 'Eyaa.localesail-for-vue-i18n';
     await configure(root, 'typescript', {
       tabSize: 3,
       insertSpaces: true,
-      defaultFormatter: extensionId,
+      defaultFormatter: undefined,
     });
     const formatted = [];
     disposables.push(
@@ -217,6 +220,19 @@ suite('Project formatting', () => {
         path.join(roots[1], 'src/page.ts'),
       ),
     );
+    const changes = [];
+    disposables.push(
+      vscode.window.onDidChangeActiveTextEditor((editor) =>
+        changes.push(editor),
+      ),
+    );
+    const opened = [];
+    disposables.push(
+      vscode.window.tabGroups.onDidChangeTabs((event) =>
+        opened.push(...event.opened),
+      ),
+    );
+    const selection = previous.selection;
     const extracted = await call(root, 'write_locale', { path: source });
     assert.strictEqual(extracted.ok, true, JSON.stringify(extracted));
     const replaced = await call(root, 'apply_i18n_keys', { path: source });
@@ -241,6 +257,9 @@ suite('Project formatting', () => {
       vscode.window.activeTextEditor.document.uri.toString(),
       previous.document.uri.toString(),
     );
+    assert.deepStrictEqual(changes, []);
+    assert.deepStrictEqual(opened, []);
+    assert.deepStrictEqual(previous.selection, selection);
     const openUris = vscode.window.tabGroups.all
       .flatMap((group) => group.tabs)
       .filter((tab) => tab.input && tab.input.uri)
@@ -251,7 +270,72 @@ suite('Project formatting', () => {
     );
   });
 
-  test('parallel project formatting serializes editor actions and saves each target', async function () {
+  test('manual formatting uses the configured JSON formatter without opening or closing tabs', async function () {
+    this.timeout(10000);
+    const root = roots[0];
+    await configure(root, 'json', {
+      defaultFormatter: 'vscode.json-language-features',
+      tabSize: 3,
+      insertSpaces: true,
+    });
+    const file = path.join(root, 'locales/manual.json');
+    fs.writeFileSync(file, '{"message":"手动格式化"}');
+    const doc = await vscode.workspace.openTextDocument(file);
+    const initialEditor = vscode.window.activeTextEditor;
+    const opened = [];
+    const closed = [];
+    const changes = [];
+    disposables.push(
+      vscode.window.tabGroups.onDidChangeTabs((event) => {
+        opened.push(...event.opened);
+        closed.push(...event.closed);
+      }),
+      vscode.window.onDidChangeActiveTextEditor((editor) => changes.push(editor)),
+    );
+    await withWorkspaceGuard([root], true, () =>
+      formatDocument(doc, { save: () => doc.save() }),
+    );
+    const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), ['{', '   "message": "手动格式化"', '}'].join(eol));
+    assert.strictEqual(doc.isDirty, false);
+    assert.strictEqual(vscode.window.activeTextEditor, initialEditor);
+    assert.deepStrictEqual({ opened, closed, changes }, { opened: [], closed: [], changes: [] });
+  });
+
+  test('manual writes reject unsupported formatters before extraction, replacement or module creation', async function () {
+    this.timeout(15000);
+    const root = roots[0];
+    const document = await vscode.workspace.openTextDocument(path.join(root, 'src/page.ts'));
+    const editor = { document, viewColumn: 1 };
+    const locale = path.join(root, 'locales/zh-cn.json');
+    const updateJson = require('../../src/lib/updateJson');
+    const replace = require('../../src/lib/replaceWithI18nKeys');
+    const split = require('../../src/lib/generateI18nFilesLogic');
+    const tabs = [];
+    disposables.push(vscode.window.tabGroups.onDidChangeTabs((event) => {
+      tabs.push(...event.opened, ...event.closed);
+    }));
+    await configure(root, 'json', { defaultFormatter: 'Eyaa.localesail-for-vue-i18n' });
+    const extracted = await updateJson({ editor, context: {} });
+    assert.strictEqual(extracted.error, 'formatter-background-unsupported');
+    assert.strictEqual(fs.existsSync(locale), false);
+    await configure(root, 'json', { defaultFormatter: 'vscode.json-language-features' });
+    assert.strictEqual((await updateJson({ editor, context: {} })).ok, true);
+    const before = document.getText();
+    const localeBefore = fs.readFileSync(locale, 'utf8');
+    await configure(root, 'typescript', { defaultFormatter: 'Eyaa.localesail-for-vue-i18n' });
+    assert.strictEqual((await replace({ editor, context: {} })).error, 'formatter-background-unsupported');
+    assert.strictEqual(document.getText(), before);
+    assert.strictEqual(fs.readFileSync(document.uri.fsPath, 'utf8'), before);
+    assert.strictEqual(document.isDirty, false);
+    const result = await split({ uri: vscode.Uri.file(locale), context: {} });
+    assert.strictEqual(result.error, 'formatter-background-unsupported');
+    assert.strictEqual(fs.existsSync(path.join(root, 'lang')), false);
+    assert.strictEqual(fs.readFileSync(locale, 'utf8'), localeBefore);
+    assert.deepStrictEqual(tabs, []);
+  });
+
+  test('parallel background formatting saves each target without using editor actions', async function () {
     this.timeout(15000);
     let active = 0;
     const seen = [];
@@ -259,7 +343,6 @@ suite('Project formatting', () => {
       vscode.languages.registerDocumentFormattingEditProvider('typescript', {
         async provideDocumentFormattingEdits(document) {
           active++;
-          assert.strictEqual(active, 1);
           const content = document.getText();
           await new Promise((resolve) => setTimeout(resolve, 20));
           active--;
@@ -278,7 +361,7 @@ suite('Project formatting', () => {
     );
     for (const root of roots)
       await configure(root, 'typescript', {
-        defaultFormatter: 'Eyaa.localesail-for-vue-i18n',
+        defaultFormatter: undefined,
       });
     const results = await Promise.all(
       roots.map(async (root) => {
@@ -286,7 +369,7 @@ suite('Project formatting', () => {
           path.join(root, 'src/page.ts'),
         );
         return withWorkspaceGuard([root], true, () =>
-          formatDocument(doc, { save: () => doc.save() }),
+          formatDocument(doc, { headless: true, save: () => doc.save() }),
         );
       }),
     );
@@ -297,11 +380,11 @@ suite('Project formatting', () => {
     );
   });
 
-  test('switching editors during formatting fails without saving over the target', async function () {
+  test('switching editors during background formatting does not interrupt or redirect the operation', async function () {
     this.timeout(10000);
     const root = roots[0];
     await configure(root, 'typescript', {
-      defaultFormatter: 'Eyaa.localesail-for-vue-i18n',
+      defaultFormatter: undefined,
     });
     let release;
     let ready;
@@ -327,11 +410,7 @@ suite('Project formatting', () => {
     );
     const before = fs.readFileSync(doc.uri.fsPath, 'utf8');
     const task = withWorkspaceGuard([root], true, () =>
-      formatDocument(doc, { save: () => doc.save() }),
-    );
-    const rejected = assert.rejects(
-      task,
-      (error) => error.code === 'document-changed',
+      formatDocument(doc, { headless: true, save: () => doc.save() }),
     );
     await started;
     await vscode.window.showTextDocument(
@@ -340,8 +419,92 @@ suite('Project formatting', () => {
       ),
     );
     release();
-    await rejected;
+    assert.strictEqual(await task, true);
+    assert.strictEqual(
+      fs.readFileSync(doc.uri.fsPath, 'utf8'),
+      '// formatted\n' + before,
+    );
+    assert.strictEqual(
+      vscode.window.activeTextEditor.document.uri.fsPath,
+      path.join(roots[1], 'src/page.ts'),
+    );
+  });
+
+  test('MCP rejects unsupported default formatters without opening an editor or running another provider', async () => {
+    const root = roots[0];
+    await configure(root, 'typescript', {
+      defaultFormatter: 'Eyaa.localesail-for-vue-i18n',
+    });
+    const doc = await vscode.workspace.openTextDocument(
+      path.join(root, 'src/page.ts'),
+    );
+    const changes = [];
+    disposables.push(
+      vscode.window.onDidChangeActiveTextEditor((editor) =>
+        changes.push(editor),
+      ),
+    );
+    await assert.rejects(
+      () =>
+        withWorkspaceGuard([root], true, () =>
+          formatDocument(doc, { headless: true }),
+        ),
+      (error) => error.code === 'formatter-background-unsupported',
+    );
+    const before = doc.getText();
+    const extracted = await call(root, 'write_locale', {
+      path: doc.uri.fsPath,
+    });
+    assert.strictEqual(extracted.ok, true, JSON.stringify(extracted));
+    const replaced = await call(root, 'apply_i18n_keys', {
+      path: doc.uri.fsPath,
+    });
+    assert.strictEqual(replaced.error, 'formatter-background-unsupported');
+    assert.strictEqual(doc.getText(), before);
+    const split = await call(root, 'split_locale_modules', {
+      path: path.join(root, 'locales/zh-cn.json'),
+    });
+    assert.strictEqual(split.error, 'formatter-background-unsupported');
+    assert.strictEqual(fs.existsSync(path.join(root, 'lang')), false);
+    assert.strictEqual(doc.isDirty, false);
+    assert.deepStrictEqual(changes, []);
+  });
+
+  test('background formatting refuses stale edits when the target changes during formatting', async function () {
+    this.timeout(10000);
+    const root = roots[0];
+    await configure(root, 'typescript', { defaultFormatter: undefined });
+    const doc = await vscode.workspace.openTextDocument(
+      path.join(root, 'src/page.ts'),
+    );
+    const before = fs.readFileSync(doc.uri.fsPath, 'utf8');
+    await assert.rejects(
+      () =>
+        withWorkspaceGuard([root], true, () =>
+          formatDocument(doc, {
+            headless: true,
+            execute: async () => {
+              const edit = new vscode.WorkspaceEdit();
+              edit.insert(
+                doc.uri,
+                new vscode.Position(0, 0),
+                '// user input\n',
+              );
+              await vscode.workspace.applyEdit(edit);
+              return [
+                vscode.TextEdit.insert(
+                  new vscode.Position(0, 0),
+                  '// formatter\n',
+                ),
+              ];
+            },
+            save: () => doc.save(),
+          }),
+        ),
+      (error) => error.code === 'document-changed',
+    );
     assert.strictEqual(fs.readFileSync(doc.uri.fsPath, 'utf8'), before);
+    assert.strictEqual(doc.getText(), '// user input\n' + before);
   });
 
   test('formatter activation gaps are retried and empty edits finish immediately', async () => {
@@ -357,6 +520,120 @@ suite('Project formatting', () => {
     assert.deepStrictEqual(edits, []);
     assert.strictEqual(attempts, 3);
     assert.strictEqual(pauses, 2);
+  });
+
+  const formatWithProjectPrettier = async (document, settings = {}) => {
+    const edits = await prettierEdits(
+      document,
+      { extensionPath: path.resolve(__dirname, '../..') },
+      {
+        config: {
+          get: (key, fallback) =>
+            Object.prototype.hasOwnProperty.call(settings, key)
+              ? settings[key]
+              : fallback,
+        },
+      },
+    );
+    if (edits.length) {
+      const edit = new vscode.WorkspaceEdit();
+      edit.set(document.uri, edits);
+      assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
+    }
+    await document.save();
+  };
+
+  test('background Prettier reads each project config and EditorConfig without opening editors', async () => {
+    const changes = [];
+    disposables.push(
+      vscode.window.onDidChangeActiveTextEditor((editor) =>
+        changes.push(editor),
+      ),
+    );
+    for (let index = 0; index < roots.length; index++) {
+      const root = roots[index];
+      fs.writeFileSync(
+        path.join(root, '.editorconfig'),
+        'root = true\n[*]\nindent_style = space\nindent_size = 3\n',
+      );
+      fs.writeFileSync(
+        path.join(root, '.prettierrc.json'),
+        JSON.stringify(
+          index
+            ? { singleQuote: true, semi: true, useTabs: true }
+            : { singleQuote: false, semi: false },
+        ),
+      );
+      const file = path.join(root, 'src/pretty.ts');
+      fs.writeFileSync(file, "const options={label:'测试文案'};\n");
+      const doc = await vscode.workspace.openTextDocument(file);
+      await formatWithProjectPrettier(doc);
+      assert.strictEqual(
+        fs.readFileSync(file, 'utf8'),
+        index
+          ? "const options = { label: '测试文案' };\n"
+          : 'const options = { label: "测试文案" }\n',
+      );
+      // Repeat with a multiline object so EditorConfig/tab indentation is observable.
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(
+        doc.uri,
+        new vscode.Position(0, 0),
+        'export default {\nentry: {\nvalue: 1\n}\n};\n',
+      );
+      await vscode.workspace.applyEdit(edit);
+      await formatWithProjectPrettier(doc);
+      assert.ok(
+        doc.getText().includes(index ? '\n\tentry:' : '\n   entry:'),
+        doc.getText(),
+      );
+    }
+    assert.deepStrictEqual(changes, []);
+  });
+
+  test('background Prettier honors ignorePath, requireConfig and an explicit configPath', async () => {
+    const root = roots[0];
+    const file = path.join(root, 'src/pretty.ts');
+    const original = "const title='测试文案';\n";
+    fs.writeFileSync(file, original);
+    const doc = await vscode.workspace.openTextDocument(file);
+    await formatWithProjectPrettier(doc, { requireConfig: true });
+    assert.strictEqual(doc.getText(), original);
+    fs.writeFileSync(path.join(root, '.custom-ignore'), 'src/pretty.ts\n');
+    fs.writeFileSync(
+      path.join(root, '.custom-prettier.json'),
+      '{"singleQuote":false,"semi":false}',
+    );
+    const relativeRoot = path.relative(
+      vscode.workspace.getWorkspaceFolder(doc.uri).uri.fsPath,
+      root,
+    );
+    await formatWithProjectPrettier(doc, {
+      configPath: path.join(relativeRoot, '.custom-prettier.json'),
+      ignorePath: path.join(relativeRoot, '.custom-ignore'),
+    });
+    assert.strictEqual(doc.getText(), original);
+    await formatWithProjectPrettier(doc, {
+      configPath: path.join(relativeRoot, '.custom-prettier.json'),
+    });
+    assert.strictEqual(doc.getText(), 'const title = "测试文案"\n');
+  });
+
+  test('background Prettier applies configured CRLF to the document model and saved file', async () => {
+    const root = roots[0];
+    fs.writeFileSync(
+      path.join(root, '.prettierrc.json'),
+      '{"endOfLine":"crlf"}',
+    );
+    const file = path.join(root, 'src/pretty.ts');
+    fs.writeFileSync(file, 'const options={\n  value:1\n};\n');
+    const doc = await vscode.workspace.openTextDocument(file);
+    await formatWithProjectPrettier(doc);
+    assert.strictEqual(doc.eol, vscode.EndOfLine.CRLF);
+    assert.strictEqual(
+      fs.readFileSync(file, 'utf8'),
+      'const options = {\r\n  value: 1,\r\n};\r\n',
+    );
   });
 
   test('a missing configured formatter reports failure instead of silently choosing another', async () => {
@@ -390,5 +667,6 @@ suite('Project formatting', () => {
     assert.strictEqual(result.error, 'formatter-unavailable');
     assert.ok(result.message.includes('localesail.missing-formatter'));
     assert.strictEqual(fs.readFileSync(locale, 'utf8'), before);
+    assert.strictEqual(fs.existsSync(path.join(root, 'lang')), false);
   });
 });

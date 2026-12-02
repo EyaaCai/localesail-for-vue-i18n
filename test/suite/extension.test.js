@@ -18,6 +18,7 @@ const {
 } = require('../../src/utils/regex');
 const {
 	buildI18nCall,
+	createVueTemplateTagScanner,
 	getI18nText,
 	getTemplateInterpolationArgs,
 	getTemplateInterpolationLiteralTexts,
@@ -152,6 +153,88 @@ suite('Extension Test Suite', () => {
 			`<span>${mixed}</span>`.match(angleBracketSpaceRegexp),
 			[mixed]
 		);
+	});
+
+	test('Extraction and replacement preserve complete copy containing greater-than signs', () => {
+		const copy = '若适用对象中卖家类型重复，将按照【指定客户>指定等级客户>指定标签客户>指定分组客户>全部客户】的顺序收费。';
+		const key = 'views.demo.ab12cd34';
+		const cases = [
+			{
+				languageId: 'typescript',
+				reg: scriptRegexp,
+				line: `const tip = '${copy}';`,
+				expected: `const tip = t('${key}');`,
+			},
+			{
+				languageId: 'vue',
+				reg: propertyRegexp,
+				line: `<span title="${copy}" />`,
+				expected: `<span :title="$t('${key}')" />`,
+			},
+			{
+				languageId: 'vue',
+				reg: angleBracketSpaceRegexp,
+				line: `<span v-if="count > 1">${copy}</span><br />`,
+				expected: `<span v-if="count > 1">{{$t('${key}')}}</span><br />`,
+			},
+			{
+				languageId: 'vue',
+				reg: angleBracketSpaceRegexp,
+				line: copy,
+				expected: `{{$t('${key}')}}`,
+			},
+		];
+		for (const { languageId, reg, line, expected } of cases) {
+			const isTemplate = languageId === 'vue';
+			const source = isTemplate ? `<template>\n${line}\n</template>` : line;
+			const values = Object.values(retrieveCN(createEditor(source, languageId)));
+			assert.deepStrictEqual(values, [copy], line);
+			const { lineText } = resoloveLine({
+				lineText: line,
+				reg,
+				resoloveReg: isTemplate ? spaceRegexp : quotationRegexp,
+				resoloveMainReg: quotationRegexp,
+				localeObj: { [values[0]]: key },
+				isTemplate,
+				isScript: !isTemplate,
+				isTS: languageId === 'typescript',
+			});
+			assert.strictEqual(lineText, expected, line);
+		}
+	});
+
+	test('Multiline tag endings keep attributes separate from copy containing greater-than signs', () => {
+		const openingLine = '  <el-button v-if="count > 0"';
+		const closingLine = '    plain>确认</el-button>';
+		const textLine = '    VIP>普通客户';
+		const leadingSignLine = '    >其他客户';
+		const source = [
+			'<template>',
+			openingLine,
+			closingLine,
+			'  <p>',
+			textLine,
+			leadingSignLine,
+			'  </p>',
+			'</template>',
+		].join('\n');
+		assert.deepStrictEqual(Object.values(retrieveCN(createEditor(source, 'vue'))), [
+			'确认',
+			'VIP>普通客户',
+			'>其他客户',
+		]);
+
+		const scanTag = createVueTemplateTagScanner();
+		scanTag(openingLine);
+		const { lineText } = resoloveLine({
+			lineText: closingLine,
+			textStart: scanTag(closingLine),
+			reg: angleBracketSpaceRegexp,
+			resoloveReg: spaceRegexp,
+			localeObj: { '确认': 'views.demo.ab12cd34' },
+			isTemplate: true,
+		});
+		assert.strictEqual(lineText, "    plain>{{$t('views.demo.ab12cd34')}}</el-button>");
 	});
 
 	test('Standalone attribute lines are excluded from template text extraction', () => {

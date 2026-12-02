@@ -117,7 +117,7 @@ const saveDocument = async (
   return false;
 };
 
-const formatFiles = async (filePaths) => {
+const formatFiles = async (filePaths, { headless = false } = {}) => {
   const failedFiles = [];
   let firstError;
   for (const filePath of filePaths) {
@@ -125,7 +125,7 @@ const formatFiles = async (filePaths) => {
       const uri = file(filePath);
       const sourceDocument = await workspace.openTextDocument(uri);
       await syncDocumentWithFile(uri, sourceDocument);
-      if (!(await formatDocument(sourceDocument, { save: () => saveDocument(uri) }))) throw new Error(`Failed to apply formatting edits: ${filePath}`);
+      if (!(await formatDocument(sourceDocument, { headless, save: () => saveDocument(uri) }))) throw new Error(`Failed to apply formatting edits: ${filePath}`);
     } catch (error) {
       if (!firstError) firstError = error;
       failedFiles.push(filePath);
@@ -261,7 +261,13 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
     Object.keys(_data).forEach((key) => {
       const parts = key.split('.');
       const fileName = parts.pop();
-      assertOwnedPath(path.join(outputBaseDir, ...parts, `${fileName}.${targetExt}`));
+      const targetFile = path.join(outputBaseDir, ...parts, `${fileName}.${targetExt}`);
+      assertOwnedPath(targetFile);
+      if (!dryRun && typeof _data[key] === 'object' && !Array.isArray(_data[key])) {
+        require('../utils/backgroundFormatting').assertBackgroundFormatting({
+          uri: file(targetFile), languageId: targetExt === 'ts' ? 'typescript' : 'javascript',
+        });
+      }
     });
 
     const modules = [];
@@ -472,7 +478,7 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
 
     if (filesToFormat.length > 0) {
       try {
-        await formatFiles(filesToFormat);
+        await formatFiles(filesToFormat, { headless });
       } catch (e) {
         console.error('Failed to format generated i18n files:', e);
         if (!headless) {
@@ -538,7 +544,10 @@ module.exports = ({ context, uri, headless = false, dryRun = false }) => {
       totalEntries,
       cleared: true,
     });
-  })().catch((error) => finishError(error.code || 'operation-failed', { message: error.message, details: error.details }));
+  })().catch((error) => {
+    if (!headless) showMessage({ type: 'error', message: error.message, needOpen: false });
+    finishError(error.code || 'operation-failed', { message: error.message, details: error.details });
+  });
 
   return headlessResult;
 };

@@ -160,7 +160,7 @@ const writeJson = async (
 		}
 	}
 	const localesDocument = await workspace.openTextDocument(localesPath);
-	if (!(await formatDocument(localesDocument, { save: () => localesDocument.save() }))) {
+	if (!(await formatDocument(localesDocument, { headless, save: () => localesDocument.save() }))) {
 		finish({ ok: false, error: 'format-failed', localesPath });
 		return;
 	}
@@ -245,6 +245,13 @@ module.exports = ({ editor, context, headless = false, dryRun = false }) => {
 	captureDocument(currentEditor.document);
 	if (dryRun) {
 		tipBeforeWriteJson(currentEditor, localesPath, writeOptions);
+		return headlessResult;
+	}
+	try {
+		require('../utils/backgroundFormatting').assertBackgroundFormatting({ uri: file(localesPath), languageId: 'json' });
+	} catch (error) {
+		if (!headless) showMessage({ type: 'error', message: error.message, needOpen: false });
+		finish({ ok: false, error: error.code || 'format-failed', message: error.message });
 		return headlessResult;
 	}
 	if (!exist) {

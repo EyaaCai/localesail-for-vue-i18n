@@ -34,6 +34,7 @@ const {
 const { operation } = require('../utils/constant');
 const {
   buildI18nCall,
+  createVueTemplateTagScanner,
   getI18nText,
   getTemplateInterpolationArgs,
   getVueTemplateDynamicAttributeLineState,
@@ -207,6 +208,7 @@ const replaceVueTemplateLiteralSegment = (
 
 const resoloveLine = ({
   lineText,
+  textStart = 0,
   reg,
   resoloveReg,
   resoloveMainReg,
@@ -220,7 +222,7 @@ const resoloveLine = ({
   existingTranslateFunc,
   declaredTranslateFunc,
 }) => {
-  let text = lineText.replace(reg, (str) => {
+  const text = lineText.slice(textStart).replace(reg, (str) => {
     let temp = str;
     const tFunc = getTranslateFunc({
       isScript,
@@ -284,7 +286,7 @@ const resoloveLine = ({
     return str;
   });
   return {
-    lineText: text,
+    lineText: lineText.slice(0, textStart) + text,
   };
 };
 
@@ -387,6 +389,7 @@ const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
     let vueTemplateDynamicAttributeQuote = null;
     let skipNextLine = false;
     const scanScriptComments = createScriptCommentScanner();
+    const scanVueTemplateTag = createVueTemplateTagScanner();
     const isScriptSetup =
       isVue &&
       (range.scripts || []).some((scriptRange) => scriptRange.isSetup);
@@ -420,6 +423,9 @@ const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
       };
       const vueScriptRange = getVueScriptRangeAtLine(range, i);
       const isTemplate = isVue && isLineInRange(i, range.template);
+      const templateTextStart = isTemplate
+        ? scanVueTemplateTag(lineData.lineText)
+        : 0;
       const isScript = isVue ? !!vueScriptRange : true;
       const isSetup = isVue ? isVueSetupLine(range, i) : false;
       const scriptParts = isScript ? scanScriptComments(lineData.lineText) : null;
@@ -484,12 +490,13 @@ const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
             };
         //匹配 template ><下的汉字
         if (
-          lineData.lineText.match(angleBracketSpaceRegexp) &&
+          isTemplate &&
           !vueTemplateInterpolationState.inInterpolationLine &&
           !vueTemplateDynamicAttributeState.suppressTemplateText
         ) {
           lineData = resoloveLine({
             lineText: lineData.lineText,
+            textStart: templateTextStart,
             reg: angleBracketSpaceRegexp,
             resoloveReg: spaceRegexp,
             resoloveMainReg: quotationRegexp,
@@ -558,6 +565,7 @@ const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
     });
     const edit = new WorkspaceEdit();
     const lastLine = document.lineAt(Math.max(document.lineCount - 1, 0));
+    require('../utils/backgroundFormatting').assertBackgroundFormatting(document);
     assertVersion(document);
     assertVersion(localeDocument);
     edit.replace(
@@ -568,7 +576,7 @@ const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
     const success = await workspace.applyEdit(edit);
     if (success) {
       markDocument(document, editText);
-      if (!(await formatDocument(document, { save: () => saveDocument(document) }))) { failHeadless('format-failed'); return; }
+      if (!(await formatDocument(document, { headless, save: () => saveDocument(document) }))) { failHeadless('format-failed'); return; }
       if (finishHeadless) {
         finishHeadless({
           ok: true,
@@ -593,6 +601,7 @@ const replaceWithI18nKeys = ({ editor, context, headless = false }) => {
       failHeadless('apply-edit-failed');
     }
   })().catch((error) => {
+    if (!headless) showMessage({ type: 'error', message: error.message, needOpen: false });
     if (finishHeadless) finishHeadless({ ok: false, error: error.code || 'operation-failed', message: error.message, details: error.details });
   });
 

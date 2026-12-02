@@ -10,6 +10,7 @@ example/**
 webpack.config.js
 src/**
 node_modules
+!node_modules/jsonc-parser/**
 docs/**
 MARKETPLACE_REVIEW.md
 icon-source.svg

@@ -126,6 +126,37 @@ const findClosingQuoteIndex = (str = '', quote, startIndex = 0) => {
   return -1;
 };
 
+// 从上行延续的标签只扫描结束符后的正文，避免把属性和 > 当作文案。
+const createVueTemplateTagScanner = () => {
+  const tokens = /<!--|-->|\{\{|\}\}|<\/?[A-Za-z]|[>"']/g;
+  let inTag = false;
+  let endToken = null;
+  return (lineText) => {
+    let pendingTagEnd = inTag;
+    let textStart = pendingTagEnd ? lineText.length : 0;
+    for (const match of lineText.matchAll(tokens)) {
+      const token = match[0];
+      if (endToken) {
+        if (token === endToken) endToken = null;
+      } else if (inTag) {
+        if (token === '"' || token === "'") endToken = token;
+        if (token === '>') {
+          inTag = false;
+          if (pendingTagEnd) textStart = match.index + 1;
+          pendingTagEnd = false;
+        }
+      } else if (token === '<!--') {
+        endToken = '-->';
+      } else if (token === '{{') {
+        endToken = '}}';
+      } else if (token.startsWith('<')) {
+        inTag = true;
+      }
+    }
+    return textStart;
+  };
+};
+
 const getVueTemplateDynamicAttributeLineState = (
   str = '',
   activeQuote = null,
@@ -264,6 +295,7 @@ const buildI18nCall = (funcName, key, args = []) => {
 
 module.exports = {
   buildI18nCall,
+  createVueTemplateTagScanner,
   getI18nText,
   getTemplateInterpolationArgs,
   getTemplateInterpolationLiteralTexts,

@@ -13,6 +13,7 @@ const {
   attributeQuotationRegexp,
 } = require('./regex');
 const {
+  createVueTemplateTagScanner,
   getI18nText,
   getTemplateInterpolationLiteralTexts,
   getVueTemplateDynamicAttributeLineState,
@@ -127,8 +128,11 @@ module.exports = (currentEditor, options = {}) => {
   let vueTemplateDynamicAttributeQuote = null;
   let skipNextLine = false;
   const scanScriptComments = createScriptCommentScanner();
+  const scanVueTemplateTag = createVueTemplateTagScanner();
   for (let i = 0; i < lineCount; i++) {
     const sourceLine = lineAt(i).text;
+    const inVueTemplate = isVue && isLineInRange(i, template);
+    const templateTextStart = inVueTemplate ? scanVueTemplateTag(sourceLine) : 0;
     const inScript =
       isJavascript || isTypescript ||
       (isVue && !!getVueScriptRangeAtLine({ script, scripts }, i));
@@ -169,7 +173,6 @@ module.exports = (currentEditor, options = {}) => {
 
     //vue文件
     if (isVue) {
-      const inVueTemplate = isLineInRange(i, template);
       const inVueScript = !!getVueScriptRangeAtLine({ script, scripts }, i);
       if (inVueTemplate) {
         const vueTemplateInterpolationState =
@@ -188,16 +191,14 @@ module.exports = (currentEditor, options = {}) => {
 				2.标签属性
 				3.{{""}}之间
 				*/
-        const inAngleBracketSpacet = lineText.match(angleBracketSpaceRegexp);
         const inProperty = lineText.match(propertyRegexp);
         const inTemplateScript = lineText.match(scriptRegexp);
         if (
-          inAngleBracketSpacet &&
           !vueTemplateInterpolationState.inInterpolationLine &&
           !vueTemplateDynamicAttributeState.suppressTemplateText
         ) {
           cnWordArr = getLineCnWord({
-            lineText,
+            lineText: lineText.slice(templateTextStart),
             reg: angleBracketSpaceRegexp,
             resoloveReg: spaceRegexp,
             initWordArr: cnWordArr,

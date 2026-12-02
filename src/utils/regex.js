@@ -27,22 +27,25 @@ const propertyRegexp =
   /\s[:\w\.\-\@\#]+=["'](?:['"])?[^"'`\r\n]*[\u4e00-\u9fa5][^"'`\r\n]*(?:['"])?["']/g;
 
 const vueTemplateInterpolationSource = '\\{\\{[^<\\r\\n]*?\\}\\}';
+const vueTemplateTextTokenSource =
+  String.raw`(?:${vueTemplateInterpolationSource}|[^<{}\r\n])`;
 const vueTemplateTextSource =
-  `(?:${vueTemplateInterpolationSource}|[^<>{}\\r\\n])*` +
-  `[^<>{}\\r\\n]*[\\u4e00-\\u9fa5][^<>{}\\r\\n]*` +
-  `(?:${vueTemplateInterpolationSource}|[^<>{}\\r\\n])*`;
-const quotedAttributeValueSource = `(["'])(?:\\\\.|(?!\\1)[^\\r\\n])*\\1`;
+  String.raw`${vueTemplateTextTokenSource}*[\u4e00-\u9fa5]${vueTemplateTextTokenSource}*`;
+const quotedAttributeValueSource = String.raw`(?:"[^"\r\n]*"|'[^'\r\n]*')`;
 const vueTemplateAttributeSource =
-  `[:@#\\w.-]+\\s*=\\s*${quotedAttributeValueSource}`;
+  String.raw`[:@#\w.-]+\s*=\s*${quotedAttributeValueSource}`;
+const vueTemplateTagEndSource =
+  String.raw`</?[A-Za-z](?:${quotedAttributeValueSource}|[^<>"'\r\n])*>`;
 
-// 单行  匹配 template ><下的汉字（retrieve），允许静态文本中夹带 Vue {{ }} 插值。
+// 只从标签结束处或行首匹配正文，文案和引号内的 > 不是标签边界。
 const angleBracketSpaceRegexp = new RegExp(
-  `(?:(?<=>)${vueTemplateTextSource}(?=<)|^(?!\\s*${vueTemplateAttributeSource}\\s*$)\\s*${vueTemplateTextSource}\\s*$)`,
+  String.raw`(?:(?<=${vueTemplateTagEndSource})|^(?!\s*${vueTemplateAttributeSource}\s*$))` +
+    `${vueTemplateTextSource}(?=<|$)`,
   'g',
 );
 
-//匹配到特殊字符串说明前面正则匹配有问题，给出提示，去掉匹配
-const warnRegexp = /[{}<>]/g;
+// 过滤疑似未完整匹配的表达式或标签。
+const warnRegexp = /[{}<]/g;
 const attributeQuotationRegexp = /["']/g;
 
 const defaultI18nCallers = ['this.$t', 'i18n.t', '$t', 't'];

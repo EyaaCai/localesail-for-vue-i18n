@@ -15,7 +15,8 @@ const config = {
 	},
 	devtool: "source-map",
 	externals: {
-		vscode: "commonjs vscode"
+		vscode: "commonjs vscode",
+		"jsonc-parser": "commonjs jsonc-parser"
 	},
 	resolve: {
 		extensions: [".js"]

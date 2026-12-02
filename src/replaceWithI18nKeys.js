@@ -1,5 +1,4 @@
-const { registerCommand } = require('./utils/vs');
-const { openFileByPath } = require('./utils');
+const { registerCommand, workspace, window } = require('./utils/vs');
 const { operation } = require('./utils/constant');
 const replaceWithI18nKeys = require('./lib/replaceWithI18nKeys');
 
@@ -8,14 +7,12 @@ module.exports = context => {
         operation.replaceWithI18nKeys.cmd,
         ...(operation.replaceWithI18nKeys.aliases || []),
     ];
-    const handler = uri => {
-        if (uri && uri.path) {
-            openFileByPath(uri.path).then(editor => {
-                replaceWithI18nKeys({ editor, context });
-            });
-        } else {
-            replaceWithI18nKeys({ context });
-        }
+    const handler = async uri => {
+        const editor = uri && uri.path ? {
+            document: await workspace.openTextDocument(uri),
+            viewColumn: (window.activeTextEditor && window.activeTextEditor.viewColumn) || 1,
+        } : undefined;
+        return replaceWithI18nKeys({ editor, context });
     };
 
     commandIds.forEach(commandId => {

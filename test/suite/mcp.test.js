@@ -75,7 +75,16 @@ suite('MCP workspace integration', () => {
     await document.save();
     await withWorkspaceGuard([root], true, async () => {
       captureDocument(document);
-      fs.appendFileSync(source, '// external\n');
+      // Windows may briefly retain the save handle after document.save resolves.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.promises.appendFile(source, '// external\n');
+          break;
+        } catch (error) {
+          if (error.code !== 'EBUSY' || attempt === 9) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
       assert.throws(() => assertVersion(document), (error) => ['document-changed', 'file-changed'].includes(error.code));
     });
   });

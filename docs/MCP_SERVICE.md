@@ -23,8 +23,9 @@
 
 提词后的语言包 JSON、替换后的源码和拆分后的模块，都在目标项目的 VS Code 窗口中格式化并保存。配置按文件 URI 和实际语言读取，支持多根工作区、`[vue]`、`[typescript]`、`[json]` 等语言覆盖。
 
-- 配置了 `editor.defaultFormatter` 时，等待对应扩展激活，使用 VS Code 的格式化文档动作选择该 formatter。Prettier 等 formatter 自行读取目标项目的 `.prettierrc`、`.editorconfig`、忽略规则等；LocaleSail 不自行解析或覆盖这些 formatter 规则，也不安装 formatter。
-- VS Code 的通用 provider 执行命令不会按 `editor.defaultFormatter` 选择扩展，因此有默认 formatter 时会短暂激活目标文档。批量调用对此串行处理，保存后关闭本次临时打开的标签并恢复原活动文档；用户切换编辑器或手动操作选区时中止，不自动保存该次格式化。
+- 手动命令与 MCP 提词、替换和拆分均在后台完成（包括资源管理器右键入口）：加载文档模型不等于打开编辑器，不新增或关闭标签、不切换活动编辑器、不主动移动光标。执行时可以继续查看其他文件；目标文档或磁盘在执行中发生变化时仍会拦截写入。
+- MCP 配置 `editor.defaultFormatter` 为 `esbenp.prettier-vscode` 时，直接调用目标项目的 Prettier（`prettier.prettierPath` 优先，其次项目依赖，最后扩展自带版本）。由 Prettier 读取 `.prettierrc`、`.editorconfig`、覆盖与忽略规则，支持 `prettier.configPath`、`ignorePath`、`requireConfig` 等资源级配置；不会自动安装 Prettier。需要全局 Prettier 时请通过 `prettier.prettierPath` 显式指定。
+- 手动命令与 MCP 同时支持内置 JSON formatter，使用相同的 `jsonc-parser` 格式化引擎与目标资源的缩进、`json.format.enable`、`json.format.keepLines` 配置。VS Code 公共 API 无法在不打开编辑器时指定任意默认 formatter；尚无后台适配的已配置 formatter 返回 `formatter-background-unsupported`，不自动打开文件或改用其他 formatter。手动提词、替换和拆分也使用相同的后台格式化链路，不自动打开、关闭标签或切换活动编辑器；只有用户主动点击通知中的 View it 才打开文件。
 - 显式缩进设置优先；没有显式设置时，依次参考目标编辑器的有效缩进、目标文档、项目内相邻文件。没有配置默认 formatter 时，兼容已注册的格式化 provider；没有 provider 时保留生成的基础排版。
 - 已配置但未安装／启用的 formatter 会返回 `formatter-unavailable`，不静默换用其他 formatter。请在目标项目窗口安装并启用 formatter，并为各语言设置 `editor.defaultFormatter`。无需为此开启 `editor.formatOnSave`；保存时 VS Code 原有保存参与者照常执行。
 
@@ -41,7 +42,8 @@
 ## 验证
 
 - `npm run test:mcp`：公共 HTTP、IPC 鉴权与多工作区路由、首窗口断开、重复窗口、租约、超时保锁、断连、持久化恢复与空闲退出。
-- `npm test`：本机 VS Code 隔离测试配置；包含真实文档的提词→替换→拆分、未保存修改／执行中修改拦截、文件夹／语言格式化配置、默认 formatter 与竞争 provider、并发格式化／活动文档恢复，以及使用 VS Code 运行时同时启动两个客户端并复用同一个打包后服务。
-- `npm run vscode:prepublish`：生成扩展入口和服务入口；VSIX 必须同时包含两份 bundle。此实现不需要新增运行时依赖。
+- `npm test`：本机 VS Code 隔离测试配置；包含真实文档的提词→替换→拆分、未保存修改／执行中修改拦截、文件夹／语言格式化配置、默认 JSON formatter 与竞争 provider、后台执行无标签／焦点变更、并发格式化，以及使用 VS Code 运行时同时启动两个客户端并复用同一个打包后服务。
+- `npm run test:background-mcp`：设置 `VSCODE_EXECUTABLE_PATH` 和 `PRETTIER_EXTENSION_PATH` 为本机安装路径后，启动全新隔离配置，从空编辑器经真实 HTTP 接口执行 MCP 全流程。脚本不主动打开／切换文件，并断言新增标签、活动编辑器变更事件均为 0。使用构建后的扩展和服务，覆盖内置 JSON 与 Prettier 2/3；需要先构建。普通回归测试会主动切换编辑器来模拟用户操作，两者不要混淆。
+- `npm run vscode:prepublish`：生成扩展入口和服务入口；VSIX 必须同时包含两份 bundle，以及打包进扩展的 JSON 格式化引擎。
 
 升级后先重新加载原先启用服务的窗口，释放旧版本占用的端口，再确认所有目标工作区已注册。复制一次 MCP 配置并检查状态即可开始调用。
